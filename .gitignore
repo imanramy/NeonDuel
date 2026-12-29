@@ -1,0 +1,18 @@
+# build output
+build/
+app/build/
+.gradle/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# local scratch
+build/test/
+tools/__pycache__/
+*.bak
+*.bak3
+*.bak31
+.gh_token
