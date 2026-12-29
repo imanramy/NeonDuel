@@ -3,12 +3,31 @@
 # Enable once per clone:  git config core.hooksPath .githooks
 # The push triggers .github/workflows/release.yml, which runs the JVM tests, builds the APK and
 # publishes/updates the GitHub release that the app's update checker reads.
+#
+# Auth: if a token file `.gh_token` (gitignored) exists next to the repo root it is used as an
+# Authorization header, so no credential store is needed. Otherwise the push runs non-interactively
+# and simply fails with a hint when no credentials are configured.
 cd "$(git rev-parse --show-toplevel)" || exit 0
 git remote get-url origin >/dev/null 2>&1 || exit 0
 
-if git -c http.sslBackend=openssl push origin HEAD:main --quiet 2>/tmp/neonduel-push.log; then
+ROOT="$(git rev-parse --show-toplevel)"
+LOG="/tmp/neonduel-push.log"
+push() {
+  if [ -f "$ROOT/.gh_token" ]; then
+    local tok
+    tok=$(tr -d '\r\n' < "$ROOT/.gh_token")
+    timeout 45 git -c http.sslBackend=openssl \
+      -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$tok" | base64 | tr -d '\n')" \
+      push origin HEAD:main --quiet 2>"$LOG"
+  else
+    timeout 25 env GIT_TERMINAL_PROMPT=0 git -c http.sslBackend=openssl \
+      push origin HEAD:main --quiet 2>"$LOG"
+  fi
+}
+
+if push; then
   echo "[auto-push] pushed to origin/main"
 else
-  echo "[auto-push] push failed — run 'git push' manually (details: /tmp/neonduel-push.log)"
-  exit 0
+  echo "[auto-push] push skipped (no credentials? put a token in .gh_token) — details: $LOG"
 fi
+exit 0
