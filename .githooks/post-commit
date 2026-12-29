@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Auto-push every commit to GitHub.
+# Enable once per clone:  git config core.hooksPath .githooks
+# The push triggers .github/workflows/release.yml, which runs the JVM tests, builds the APK and
+# publishes/updates the GitHub release that the app's update checker reads.
+cd "$(git rev-parse --show-toplevel)" || exit 0
+git remote get-url origin >/dev/null 2>&1 || exit 0
+
+if git -c http.sslBackend=openssl push origin HEAD:main --quiet 2>/tmp/neonduel-push.log; then
+  echo "[auto-push] pushed to origin/main"
+else
+  echo "[auto-push] push failed — run 'git push' manually (details: /tmp/neonduel-push.log)"
+  exit 0
+fi
