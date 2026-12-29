@@ -16,11 +16,11 @@ push() {
   if [ -f "$ROOT/.gh_token" ]; then
     local tok
     tok=$(tr -d '\r\n' < "$ROOT/.gh_token")
-    timeout 45 git -c http.sslBackend=openssl \
+    timeout 20 git -c http.sslBackend=openssl \
       -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$tok" | base64 | tr -d '\n')" \
       push origin HEAD:main --quiet 2>"$LOG"
   else
-    timeout 25 env GIT_TERMINAL_PROMPT=0 git -c http.sslBackend=openssl \
+    timeout 8 env GIT_TERMINAL_PROMPT=0 git -c http.sslBackend=openssl \
       push origin HEAD:main --quiet 2>"$LOG"
   fi
 }
