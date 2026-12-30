@@ -7,18 +7,26 @@ import android.bluetooth.BluetoothSocket;
 import android.os.Handler;
 import android.os.Looper;
 
-import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Bluetooth Classic (RFCOMM) link. One side hosts a server socket, the other connects.
  * All callbacks are delivered on the main thread.
+ *
+ * Threading (N1/N2/N3):
+ *  - socket writes happen on a dedicated writer thread; the main thread only enqueues text
+ *  - reliable lines (HELLO, rematch, pause, events, pings) go through a FIFO queue so none are lost
+ *  - high-frequency "latest" lines (state / input) keep only the newest version
+ *  - nothing can be sent on the main thread, and sendReliable never sleeps
+ *  - connect() registers the pending socket before connecting, so close() can cancel it
+ *  - every connection has a generation number: sockets, threads and queued callbacks of an old
+ *    connection can never affect a newer one or revive a closed link
  */
 public class BtLink {
 
@@ -26,6 +34,9 @@ public class BtLink {
             UUID.fromString("8ce255c0-200a-11e0-ac64-0800200c9a66");
     /** Longest line a peer may send; longer lines are dropped instead of buffered. */
     public static final int MAX_LINE = 512;
+    private static final int MAX_RELIABLE = 64;
+    private static final int MAX_DROPPABLE = 32;
+    private static final long CONNECT_TIMEOUT_MS = 12_000L;
 
     public interface Listener {
         void onConnected(String peerName);
@@ -34,57 +45,158 @@ public class BtLink {
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Object sync = new Object();
+    private final Object qLock = new Object();
+    private final ArrayDeque<String> reliable = new ArrayDeque<>();
+    private final ArrayDeque<String> droppable = new ArrayDeque<>();
+
+    private volatile int gen = 0;               // guarded by sync (volatile for cheap reads)
+    private volatile boolean active = false;
     private volatile BluetoothSocket socket;
-    private volatile BufferedWriter out;
-    private volatile boolean running;
-    private Listener listener;
+    private volatile BluetoothSocket connecting;
+    private volatile BluetoothServerSocket serverSocket;
+    private volatile BufferedWriter out;        // only the writer thread writes to it
+    private volatile Listener listener;
+
+    private String latest;
+    private boolean latestDue;
+    private boolean writerStarted;
 
     public void setListener(Listener l) { this.listener = l; }
 
-    private volatile BluetoothServerSocket serverSocket;
+    private Runnable connectTimeout;
 
     public void host(final BluetoothAdapter adapter) {
-        running = true;
+        final int myGen;
+        final BluetoothServerSocket old;
+        final BluetoothSocket oldSock;
+        synchronized (sync) {
+            myGen = ++gen;
+            active = true;
+            old = serverSocket;
+            serverSocket = null;
+            oldSock = socket;
+            socket = null;
+            connecting = null;
+            out = null;
+        }
+        closeQuietly(old);
+        closeQuietly(oldSock);
         new Thread(() -> {
             try {
-                serverSocket = adapter.listenUsingRfcommWithServiceRecord("NeonDuel", UUID_SPP);
-                BluetoothSocket s = serverSocket.accept();
-                closeQuietly(serverSocket);
-                serverSocket = null;
-                if (!running) { closeQuietly(s); return; }
-                attach(s);
+                BluetoothServerSocket ss = adapter.listenUsingRfcommWithServiceRecord("NeonDuel", UUID_SPP);
+                synchronized (sync) {
+                    if (myGen != gen) { closeQuietly(ss); return; }
+                    serverSocket = ss;
+                }
+                BluetoothSocket s = ss.accept();
+                synchronized (sync) {
+                    if (myGen != gen) { closeQuietly(s); return; }
+                    serverSocket = null;
+                }
+                closeQuietly(ss);
+                attach(s, myGen);
             } catch (IOException e) {
-                closeQuietly(serverSocket);
-                serverSocket = null;
-                if (running) notifyDisconnected(S.f("bt_host_failed", e.getMessage()));
+                if (isCurrent(myGen)) {
+                    closeServerSocket(myGen);
+                    notifyDisconnected(myGen, S.f("bt_host_failed", e.getMessage() == null ? "" : e.getMessage()));
+                }
             }
         }, "bt-host").start();
     }
 
     public void connect(final BluetoothDevice device) {
-        running = true;
+        final int myGen;
+        final BluetoothSocket oldSock;
+        final BluetoothServerSocket oldServer;
+        synchronized (sync) {
+            myGen = ++gen;
+            active = true;
+            oldSock = socket;
+            oldServer = serverSocket;
+            socket = null;
+            serverSocket = null;
+            connecting = null;
+            out = null;
+        }
+        closeQuietly(oldSock);
+        closeQuietly(oldServer);
         new Thread(() -> {
             BluetoothSocket s = null;
             try {
                 s = device.createRfcommSocketToServiceRecord(UUID_SPP);
+                synchronized (sync) {
+                    if (myGen != gen) { closeQuietly(s); return; }
+                    connecting = s;          // visible to close() before the blocking connect
+                }
+                startConnectTimeout(s, myGen);
                 s.connect();
-                if (!running) { closeQuietly(s); return; }
-                attach(s);
+                cancelConnectTimeout();
+                synchronized (sync) {
+                    connecting = null;
+                    if (myGen != gen) { closeQuietly(s); return; }
+                }
+                attach(s, myGen);
             } catch (IOException e) {
-                closeQuietly(s);   // release the failed socket instead of leaking it
-                if (running) notifyDisconnected(S.t("bt_connect_failed"));
+                cancelConnectTimeout();
+                closeQuietly(s);
+                synchronized (sync) { if (connecting == s) connecting = null; }
+                if (isCurrent(myGen)) notifyDisconnected(myGen, S.t("bt_connect_failed"));
             }
         }, "bt-connect").start();
     }
 
-    private void attach(final BluetoothSocket s) throws IOException {
-        socket = s;
-        out = new BufferedWriter(new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8));
-        BufferedReader in = new BufferedReader(
-                new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
-        running = true;
+    private void startConnectTimeout(final BluetoothSocket s, final int myGen) {
+        connectTimeout = () -> {
+            synchronized (sync) {
+                if (myGen != gen || connecting != s) return;
+            }
+            closeQuietly(s);
+        };
+        main.postDelayed(connectTimeout, CONNECT_TIMEOUT_MS);
+    }
+
+    private void cancelConnectTimeout() {
+        if (connectTimeout != null) {
+            main.removeCallbacks(connectTimeout);
+            connectTimeout = null;
+        }
+    }
+
+    private boolean isCurrent(int myGen) {
+        synchronized (sync) { return myGen == gen && active; }
+    }
+
+    private void closeServerSocket(int myGen) {
+        BluetoothServerSocket ss;
+        synchronized (sync) {
+            if (myGen != gen) return;
+            ss = serverSocket;
+            serverSocket = null;
+        }
+        closeQuietly(ss);
+    }
+
+    private void attach(final BluetoothSocket s, final int myGen) throws IOException {
+        synchronized (sync) {
+            if (myGen != gen) { closeQuietly(s); return; }
+            socket = s;
+            out = new BufferedWriter(new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8));
+            synchronized (qLock) {
+                reliable.clear();
+                droppable.clear();
+                latest = null;
+                latestDue = false;
+            }
+            if (!writerStarted) {
+                writerStarted = true;
+            }
+        }
+        startWriter(myGen);
         final String name = safeName(s.getRemoteDevice());
-        main.post(() -> { if (listener != null) listener.onConnected(name); });
+        main.post(() -> {
+            if (isCurrent(myGen) && listener != null) listener.onConnected(name);
+        });
 
         String reason = S.t("bt_disconnected");
         StringBuilder sb = new StringBuilder(128);
@@ -92,13 +204,18 @@ public class BtLink {
         try {
             // Bounded line reader: a misbehaving/hostile peer must not be able to grow one line
             // without limit and run the app out of memory.
+            InputStreamReader in = new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8);
             int ch;
-            while (running && (ch = in.read()) != -1) {
+            while (active && myGen == gen) {
+                ch = in.read();
+                if (ch == -1) break;
                 if (ch == '\r') continue;
                 if (ch == '\n') {
                     if (!overlong && sb.length() > 0) {
                         final String msg = sb.toString();
-                        main.post(() -> { if (listener != null) listener.onLine(msg); });
+                        main.post(() -> {
+                            if (isCurrent(myGen) && listener != null) listener.onLine(msg);
+                        });
                     }
                     sb.setLength(0);
                     overlong = false;
@@ -115,69 +232,135 @@ public class BtLink {
         } catch (IOException e) {
             reason = S.t("bt_disconnected");
         }
-        if (running) notifyDisconnected(reason);
+        synchronized (qLock) {
+            latestDue = false;
+            reliable.clear();
+            droppable.clear();
+        }
+        qLock.notifyAll();
         closeQuietly(s);
-        socket = null;
-        running = false;
+        synchronized (sync) {
+            if (myGen == gen) {
+                socket = null;
+                out = null;
+            }
+        }
+        notifyDisconnected(myGen, reason);
+    }
+
+    private void startWriter(final int myGen) {
+        Thread t = new Thread(() -> {
+            while (true) {
+                String line;
+                BufferedWriter w;
+                synchronized (sync) {
+                    if (myGen != gen) return;
+                    w = out;
+                }
+                if (w == null) return;
+                synchronized (qLock) {
+                    while (active && myGen == gen && reliable.isEmpty() && droppable.isEmpty() && !latestDue) {
+                        try { qLock.wait(120); } catch (InterruptedException ignored) { return; }
+                    }
+                    if (!active || myGen != gen) return;
+                    if (!reliable.isEmpty()) line = reliable.pollFirst();
+                    else if (!droppable.isEmpty()) line = droppable.pollFirst();
+                    else { line = latest; latestDue = false; }
+                }
+                if (line == null) continue;
+                try {
+                    synchronized (sync) {
+                        if (myGen != gen || out != w) return;
+                    }
+                    w.write(line);
+                    w.write('\n');
+                    w.flush();
+                } catch (IOException e) {
+                    if (isCurrent(myGen)) notifyDisconnected(myGen, S.t("bt_send_failed"));
+                    return;
+                }
+            }
+        }, "bt-writer");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Queues a line that must not be lost (HELLO, rematch, pause, events, ping). Never blocks. */
+    public void sendReliable(String line) {
+        if (line == null) return;
+        synchronized (qLock) {
+            if (reliable.size() >= MAX_RELIABLE) reliable.pollFirst();   // bounded; oldest dropped
+            reliable.addLast(line);
+            qLock.notifyAll();
+        }
+    }
+
+    /** Queues a droppable line (heartbeat echo). Dropped when the queue is full. */
+    public void sendDroppable(String line) {
+        if (line == null) return;
+        synchronized (qLock) {
+            if (droppable.size() >= MAX_DROPPABLE) droppable.pollFirst();
+            droppable.addLast(line);
+            qLock.notifyAll();
+        }
+    }
+
+    /** Offers the newest state/input line; older unsent versions are replaced (latest-only). */
+    public void offerLatest(String line) {
+        if (line == null) return;
+        synchronized (qLock) {
+            latest = line;
+            latestDue = true;
+            qLock.notifyAll();
+        }
+    }
+
+    public boolean isConnected() {
+        BluetoothSocket s = socket;
+        return active && s != null && s.isConnected();
+    }
+
+    public void close() {
+        BluetoothSocket s, c;
+        BluetoothServerSocket ss;
+        synchronized (sync) {
+            gen++;                  // invalidates every thread / queued callback of this connection
+            active = false;
+            s = socket;
+            c = connecting;
+            ss = serverSocket;
+            socket = null;
+            connecting = null;
+            serverSocket = null;
+            out = null;
+        }
+        cancelConnectTimeout();
+        synchronized (qLock) {
+            reliable.clear();
+            droppable.clear();
+            latest = null;
+            latestDue = false;
+        }
+        qLock.notifyAll();
+        closeQuietly(s);
+        closeQuietly(c);
+        closeQuietly(ss);
+    }
+
+    private void notifyDisconnected(final int myGen, final String reason) {
+        main.post(() -> {
+            synchronized (sync) {
+                if (myGen != gen || !active) return;
+                active = false;
+                gen++;              // a disconnect ends this connection; late callbacks are ignored
+            }
+            if (listener != null) listener.onDisconnected(reason);
+        });
     }
 
     private static String safeName(BluetoothDevice d) {
         try { return d.getName() == null ? S.t("player") : d.getName(); }
         catch (SecurityException e) { return S.t("player"); }
-    }
-
-    private final Object sendLock = new Object();
-    private final AtomicBoolean sending = new AtomicBoolean(false);
-
-    /**
-     * Sends one line. Returns false if it was dropped because a write was already in flight
-     * (used for high-frequency state/input traffic where dropping a frame is harmless).
-     */
-    public boolean send(String line) {
-        final BufferedWriter w = out;
-        if (w == null || !running) return false;
-        if (!sending.compareAndSet(false, true)) return false;
-        try {
-            synchronized (sendLock) {
-                w.write(line);
-                w.write('\n');
-                w.flush();
-            }
-            return true;
-        } catch (IOException e) {
-            notifyDisconnected(S.t("bt_send_failed"));
-            return false;
-        } finally {
-            sending.set(false);
-        }
-    }
-
-    /** Sends a line that must not be lost (retries briefly). */
-    public void sendReliable(String line) {
-        for (int i = 0; i < 40; i++) {
-            if (send(line)) return;
-            if (!running) return;
-            try { Thread.sleep(5); } catch (InterruptedException ignored) { return; }
-        }
-    }
-
-    public boolean isConnected() { return running && socket != null && socket.isConnected(); }
-
-    public void close() {
-        running = false;
-        final BluetoothSocket s = socket;
-        socket = null;
-        out = null;
-        closeQuietly(s);
-        final BluetoothServerSocket ss = serverSocket;
-        serverSocket = null;
-        closeQuietly(ss);
-    }
-
-    private void notifyDisconnected(final String reason) {
-        if (!running) return;
-        running = false;
-        main.post(() -> { if (listener != null) listener.onDisconnected(reason); });
     }
 
     private static void closeQuietly(BluetoothServerSocket s) {
