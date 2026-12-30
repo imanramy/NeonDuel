@@ -1,0 +1,5 @@
+build/
+app/build/
+.gradle/
+graphify-out/
+.gradle-cache/

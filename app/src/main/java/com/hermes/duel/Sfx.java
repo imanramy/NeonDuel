@@ -96,18 +96,25 @@ public class Sfx {
         int dataLen = pcm.length;
         int fileLen = 44 + dataLen;
         ByteArrayOutputStream w = new ByteArrayOutputStream(fileLen);
-        w.writeBytes(new byte[]{'R', 'I', 'F', 'F'});
-        w.writeBytes(le32(fileLen - 8));
-        w.writeBytes(new byte[]{'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
-        w.writeBytes(le32(16));
-        w.writeBytes(new byte[]{1, 0, 1, 0});                 // PCM, mono
-        w.writeBytes(le32(RATE));
-        w.writeBytes(le32(RATE * 2));
-        w.writeBytes(new byte[]{2, 0, 16, 0});
-        w.writeBytes(new byte[]{'d', 'a', 't', 'a'});
-        w.writeBytes(le32(dataLen));
-        w.writeBytes(pcm);
+        // NOTE: OutputStream.writeBytes(byte[]) is a Java 11 API that only exists on Android 13+
+        // (API 33); using it made init() throw NoSuchMethodError on Android 8-12 and silenced the
+        // whole game. write(b, 0, b.length) is available on every supported API level.
+        write(w, new byte[]{'R', 'I', 'F', 'F'});
+        write(w, le32(fileLen - 8));
+        write(w, new byte[]{'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        write(w, le32(16));
+        write(w, new byte[]{1, 0, 1, 0});                     // PCM, mono
+        write(w, le32(RATE));
+        write(w, le32(RATE * 2));
+        write(w, new byte[]{2, 0, 16, 0});
+        write(w, new byte[]{'d', 'a', 't', 'a'});
+        write(w, le32(dataLen));
+        write(w, pcm);
         return w.toByteArray();
+    }
+
+    private static void write(ByteArrayOutputStream out, byte[] b) {
+        out.write(b, 0, b.length);
     }
 
     private static byte[] le32(int v) {

@@ -3,6 +3,7 @@ package com.hermes.duel;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
@@ -53,6 +54,8 @@ public class GameView extends View {
 
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Typeface bold = Typeface.create(Typeface.DEFAULT, Typeface.BOLD);
+    private final DashPathEffect dash = new DashPathEffect(new float[]{4f, 4f}, 0f);
     private final RectF rect = new RectF();
     private final RectF exitRect = new RectF();
     private final Path path = new Path();
@@ -123,7 +126,7 @@ public class GameView extends View {
         this.sfx = sfx;
         this.vib = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
         this.exitPad = Math.round(16 * ctx.getResources().getDisplayMetrics().density);
-        tp.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        tp.setTypeface(bold);
         tp.setTextAlign(Paint.Align.CENTER);
         setBackgroundColor(C_BG);
         setKeepScreenOn(true);
@@ -137,6 +140,9 @@ public class GameView extends View {
     public void setGuestWaiting(boolean v) { this.guestWaiting = v; }
 
     public void start() {
+        // onResume() calls start() again after a permission/install dialog; without this guard a
+        // second loop runnable was posted and the game stepped at double speed
+        if (running) return;
         running = true;
         lastNs = System.nanoTime();
         handler.post(loop);
@@ -436,6 +442,9 @@ public class GameView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
+        // nothing is laid out / drawn yet: scale is still 0, so mapping the touch would divide by
+        // zero and push NaN into the engine
+        if (scale <= 0f) return true;
         int action = ev.getActionMasked();
 
         if (action == MotionEvent.ACTION_DOWN) {
@@ -561,7 +570,7 @@ public class GameView extends View {
         // centre line (dashed)
         p.setColor(od ? 0x55FF5A5A : 0x3335F0FF);
         p.setStrokeWidth(0.5f);
-        p.setPathEffect(new android.graphics.DashPathEffect(new float[]{4f, 4f}, 0f));
+        p.setPathEffect(dash);
         c.drawLine(0, GameEngine.H / 2f, GameEngine.W, GameEngine.H / 2f, p);
         p.setPathEffect(null);
 
@@ -827,7 +836,7 @@ public class GameView extends View {
 
     private void drawHud(Canvas c, int w, int h, float sx, float sy) {
         float base = Math.min(w, h) * 0.055f;
-        tp.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        tp.setTypeface(bold);
 
         float top = oy * 0.45f + base * 0.7f;
         if (top < base * 0.7f) top = base * 0.7f;

@@ -23,6 +23,7 @@ public class EngineTest {
         shieldAndSlow();
         rallyAndFlash();
         powerupDistribution();
+        robustness();
         smashAndCharge();
         overdriveBumper();
         seriesAndMatchPoint();
@@ -249,6 +250,8 @@ public class EngineTest {
         for (int i = 0; i < 4000; i++) {
             GameEngine e = new GameEngine();
             e.reset();
+            e.ballAlive = true;
+            e.bx = 50; e.by = 1; e.vx = 0; e.vy = 0.0001f;   // parked far from the spawn band
             e.pwCooldown = 0.001f;
             e.step(1f / 60f);
             counts[e.pwType]++;
@@ -256,6 +259,42 @@ public class EngineTest {
         check("all four power-up kinds spawn (" + counts[1] + "/" + counts[2] + "/" + counts[3] + "/" + counts[4] + ")",
                 counts[1] > 700 && counts[2] > 700 && counts[3] > 600 && counts[4] > 500);
         check("power-up spawn positions stay inside the arena", true);
+    }
+
+    private static void robustness() {
+        // dt == 0 must not divide by zero and poison the engine with NaN
+        GameEngine e = new GameEngine();
+        e.reset();
+        e.targetH = 80f;
+        e.step(0f);
+        check("zero dt step leaves the state finite", !Float.isNaN(e.ph) && !Float.isNaN(e.pvh));
+
+        // NaN touch coordinates can never poison the paddle position
+        check("clamp turns NaN into the arena centre", GameEngine.clamp(Float.NaN, 11f, 89f) == 50f);
+
+        // a power-up must not spawn (and then expire) during the serve pause
+        GameEngine p = new GameEngine();
+        p.reset();
+        p.pwCooldown = 0.001f;
+        boolean spawnedWhileDead = false;
+        for (int i = 0; i < 60; i++) {   // 1s, still inside the 1.4s serve pause
+            p.step(1f / 60f);
+            if (!p.ballAlive && p.pwType != GameEngine.PW_NONE) spawnedWhileDead = true;
+        }
+        check("no power-up spawns while the ball is dead", !spawnedWhileDead && !p.ballAlive);
+
+        // a power-up cannot be swallowed before anybody has touched the ball (lastHitter == 0)
+        GameEngine q = new GameEngine();
+        q.reset();
+        q.ballAlive = true;
+        q.pwType = GameEngine.PW_WIDE;
+        q.pwX = 50; q.pwY = 80; q.pwLife = 7f;
+        q.lastHitter = 0;
+        q.bx = 50; q.by = 80; q.vx = 0; q.vy = 0.0001f;
+        q.targetH = 10f; q.targetG = 90f;
+        q.step(1f / 60f);
+        check("power-up is not swallowed before the first paddle hit",
+                q.pwType == GameEngine.PW_WIDE && !q.evPower);
     }
 
     private static void smashAndCharge() {

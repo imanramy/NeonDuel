@@ -14,6 +14,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Bluetooth Classic (RFCOMM) link. One side hosts a server socket, the other connects.
@@ -23,6 +24,8 @@ public class BtLink {
 
     public static final UUID UUID_SPP =
             UUID.fromString("8ce255c0-200a-11e0-ac64-0800200c9a66");
+    /** Longest line a peer may send; longer lines are dropped instead of buffered. */
+    public static final int MAX_LINE = 512;
 
     public interface Listener {
         void onConnected(String peerName);
@@ -61,12 +64,14 @@ public class BtLink {
     public void connect(final BluetoothDevice device) {
         running = true;
         new Thread(() -> {
+            BluetoothSocket s = null;
             try {
-                BluetoothSocket s = device.createRfcommSocketToServiceRecord(UUID_SPP);
+                s = device.createRfcommSocketToServiceRecord(UUID_SPP);
                 s.connect();
                 if (!running) { closeQuietly(s); return; }
                 attach(s);
             } catch (IOException e) {
+                closeQuietly(s);   // release the failed socket instead of leaking it
                 if (running) notifyDisconnected(S.t("bt_connect_failed"));
             }
         }, "bt-connect").start();
@@ -81,12 +86,31 @@ public class BtLink {
         final String name = safeName(s.getRemoteDevice());
         main.post(() -> { if (listener != null) listener.onConnected(name); });
 
-        String line;
         String reason = S.t("bt_disconnected");
+        StringBuilder sb = new StringBuilder(128);
+        boolean overlong = false;
         try {
-            while (running && (line = in.readLine()) != null) {
-                final String msg = line;
-                main.post(() -> { if (listener != null) listener.onLine(msg); });
+            // Bounded line reader: a misbehaving/hostile peer must not be able to grow one line
+            // without limit and run the app out of memory.
+            int ch;
+            while (running && (ch = in.read()) != -1) {
+                if (ch == '\r') continue;
+                if (ch == '\n') {
+                    if (!overlong && sb.length() > 0) {
+                        final String msg = sb.toString();
+                        main.post(() -> { if (listener != null) listener.onLine(msg); });
+                    }
+                    sb.setLength(0);
+                    overlong = false;
+                    continue;
+                }
+                if (overlong) continue;
+                if (sb.length() >= MAX_LINE) {
+                    sb.setLength(0);
+                    overlong = true;   // drop the rest of this line
+                    continue;
+                }
+                sb.append((char) ch);
             }
         } catch (IOException e) {
             reason = S.t("bt_disconnected");
@@ -103,7 +127,7 @@ public class BtLink {
     }
 
     private final Object sendLock = new Object();
-    private volatile boolean sending = false;
+    private final AtomicBoolean sending = new AtomicBoolean(false);
 
     /**
      * Sends one line. Returns false if it was dropped because a write was already in flight
@@ -112,8 +136,7 @@ public class BtLink {
     public boolean send(String line) {
         final BufferedWriter w = out;
         if (w == null || !running) return false;
-        if (sending) return false;
-        sending = true;
+        if (!sending.compareAndSet(false, true)) return false;
         try {
             synchronized (sendLock) {
                 w.write(line);
@@ -125,7 +148,7 @@ public class BtLink {
             notifyDisconnected(S.t("bt_send_failed"));
             return false;
         } finally {
-            sending = false;
+            sending.set(false);
         }
     }
 

@@ -16,3 +16,5 @@ tools/__pycache__/
 *.bak3
 *.bak31
 .gh_token
+# graphify output (local analysis)
+graphify-out/

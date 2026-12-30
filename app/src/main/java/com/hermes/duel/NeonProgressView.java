@@ -60,13 +60,16 @@ public class NeonProgressView extends View {
         if (fillW > 0.5f) {
             float left = inset;
             float right = inset + Math.max(fillW, barH);
+            // glow first, with no shader: setColor() is ignored while a shader is installed, so
+            // drawing the glow after setShader() painted a second solid gradient instead of a glow
             p.setStyle(Paint.Style.FILL);
-            p.setShader(new LinearGradient(left, 0, right, 0,
-                    new int[]{0xFF35F0FF, 0xFFFF3FA4}, null, Shader.TileMode.CLAMP));
-            // glow
+            p.setShader(null);
             p.setColor(0x3335F0FF);
             rect.set(left - 1, top - barH * 0.16f, right + 1, top + barH + barH * 0.16f);
             c.drawRoundRect(rect, rad, rad, p);
+            // gradient fill
+            p.setShader(new LinearGradient(left, 0, right, 0,
+                    new int[]{0xFF35F0FF, 0xFFFF3FA4}, null, Shader.TileMode.CLAMP));
             rect.set(left, top, right, top + barH);
             c.drawRoundRect(rect, rad, rad, p);
             p.setShader(null);

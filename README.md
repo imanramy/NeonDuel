@@ -3,7 +3,7 @@
 A neon Pong-style duel for two phones over **Bluetooth Classic (RFCOMM)** — no internet, no server,
 no account. Android 8+ (minSdk 26), Java only, zero third-party libraries.
 
-- Ready APK: `build/NeonDuel-3.2.apk` (desktop copy: `C:\Users\iman-pc\Desktop\NeonDuel-3.2.apk`)
+- Ready APK: `build/NeonDuel-3.2.apk`
 - Package: `com.hermes.duel` • version 3.2 (versionCode 6) • targetSdk 35
 - Protocol: `ND3` — both phones must run the same version (a mismatch is detected on connect)
 - Repo: https://github.com/imanramy/NeonDuel (public) • Releases: https://github.com/imanramy/NeonDuel/releases
@@ -19,7 +19,9 @@ no account. Android 8+ (minSdk 26), Java only, zero third-party libraries.
   Persian).
 - **In-app updater with a progress bar** — when a newer GitHub release exists, a green banner appears on
   the menu; tapping it opens an in-app update screen with a neon progress bar and percentage, then hands
-  the downloaded APK to the Android installer (the one system dialog Android requires).
+  the downloaded APK to the Android installer (the one system dialog Android requires). Before the APK
+  reaches the installer it is checked against the SHA-256 digest published by the GitHub release, and its
+  signing certificate must match the installed app — a wrong or tampered download is deleted.
 - **Version label** at the bottom of the first screen and a manual “Check for updates” in Settings.
 
 ### Install
@@ -59,7 +61,7 @@ app/src/main/java/com/hermes/duel/
   ApkProvider.java     read-only ContentProvider that hands the APK to the installer
   Sfx.java             procedural WAV sound effects (SoundPool)
   MainActivity.java    screens, permissions, discovery, settings, stats, updates
-tools/EngineTest.java  110 JVM checks (engine, protocol, versions, strings)
+tools/EngineTest.java  114 JVM checks (engine, protocol, versions, strings, robustness)
 tools/measure_paddle.py  pixel measurement of paddle position from a screenshot
 tools/autoplay.py       touch bot for on-device testing
 tools/publish.py        one-shot repo creation + push + release (token in .gh_token)
@@ -88,7 +90,8 @@ java -cp build/test com.hermes.duel.EngineTest
   sign with the committed `app/keystore/neonduel.keystore` so updates install over the previous version.
 
 ### Test status (3.2)
-- ✅ 110 JVM checks (engine, protocol round-trip, charge/smash, overdrive, series, string table).
+- ✅ 114 JVM checks (engine, protocol round-trip, charge/smash, overdrive, series, string table, zero-dt/NaN guards, power-up timing).
+- ✅ Update download verified against the release's `sha256:` digest and the app's signing certificate, then handed to the installer.
 - ✅ Emulator (API 36): English default, Persian switch, in-app update screen progress bar, installer handoff.
 - ⚠️ Real Bluetooth pairing still needs two physical phones (the emulator has no working BT adapter).
 
@@ -98,7 +101,7 @@ java -cp build/test com.hermes.duel.EngineTest
 
 بازی پدال و توپ (سبک Pong نئونی) برای دو نفر روی دو گوشی اندروید، با اتصال مستقیم **Bluetooth Classic (RFCOMM)** — بدون اینترنت، بدون سرور، بدون حساب کاربری. اندروید ۸ به بالا، فقط Java، بدون هیچ کتابخانه خارجی.
 
-- APK آماده: `build/NeonDuel-3.2.apk` (کپی روی دسکتاپ: `C:\Users\iman-pc\Desktop\NeonDuel-3.2.apk`)
+- APK آماده: `build/NeonDuel-3.2.apk`
 - پکیج: `com.hermes.duel` • نسخه ۳٫۲ (versionCode 6) • targetSdk 35
 - پروتکل: `ND3` — هر دو گوشی باید هم‌نسخه باشند (عدم تطابق در اتصال تشخیص داده می‌شود)
 - مخزن: https://github.com/imanramy/NeonDuel (عمومی) • ریلیزها: https://github.com/imanramy/NeonDuel/releases
@@ -106,7 +109,11 @@ java -cp build/test com.hermes.duel.EngineTest
 
 ### تازه‌های نسخه ۳٫۲
 - **دو زبانه: انگلیسی و فارسی** — زبان اولیه انگلیسی است؛ از **تنظیمات ← زبان** هر زمان قابل تغییر است و ذخیره می‌شود. همه صفحه‌ها، نوشته‌های HUD و پیام‌ها از آن پیروی می‌کنند (فارسی راست‌به‌چپ).
-- **به‌روزرسانی داخل برنامه با نوار درصد** — وقتی ریلیز جدیدی در گیت‌هاب باشد، بنر سبز بالای منو ظاهر می‌شود؛ با زدن آن یک صفحه به‌روزرسانی داخل خود برنامه با نوار نئونی و درصد باز می‌شود و پس از دانلود، APK به نصب‌کننده اندروید تحویل داده می‌شود (تنها دیالوگ سیستمی که اندروید الزام می‌کند).
+- **به‌روزرسانی داخل برنامه با نوار درصد** — وقتی ریلیز جدیدی در گیت‌هاب باشد، بنر سبز بالای منو ظاهر
+  می‌شود؛ با زدن آن یک صفحه به‌روزرسانی داخل خود برنامه با نوار نئونی و درصد باز می‌شود و پس از دانلود،
+  APK به نصب‌کننده اندروید تحویل داده می‌شود (تنها دیالوگ سیستمی که اندروید الزام می‌کند). پیش از تحویل،
+  SHA-256 فایل با digest منتشرشده در ریلیز گیت‌هاب و امضای APK با برنامه نصب‌شده مقایسه می‌شود؛ فایل
+  ناسالم پاک می‌شود.
 - **نمایش نسخه** در پایین صفحه اول و گزینه «بررسی به‌روزرسانی» در تنظیمات.
 
 ### نصب
@@ -142,7 +149,7 @@ app/src/main/java/com/hermes/duel/
   ApkProvider.java      ContentProvider فقط‌خواندنی برای تحویل APK به نصب‌کننده
   Sfx.java              افکت‌های صوتی WAV تولیدشده (SoundPool)
   MainActivity.java     صفحه‌ها، مجوزها، کشف دستگاه، تنظیمات، آمار، به‌روزرسانی
-tools/EngineTest.java   ۱۱۰ بررسی JVM (موتور، پروتکل، نسخه، رشته‌ها)
+tools/EngineTest.java   ۱۱۴ بررسی JVM (موتور، پروتکل، نسخه، رشته‌ها، پایداری)
 tools/measure_paddle.py  سنجش پیکسلی موقعیت پدال از اسکرین‌شات
 tools/autoplay.py        ربات لمسی برای تست روی دستگاه
 tools/publish.py         ساخت مخزن + push + ریلیز (توکن در .gh_token)
@@ -166,6 +173,7 @@ java -cp build/test com.hermes.duel.EngineTest
 - برای ریلیز جدید `versionName`/`versionCode` را در `app/build.gradle` بالا ببرید؛ همه بیلدها (محلی و CI) با کلید `app/keystore/neonduel.keystore` امضا می‌شوند تا به‌روزرسانی روی نسخه قبلی نصب شود.
 
 ### وضعیت تست (۳٫۲)
-- ✅ ۱۱۰ بررسی JVM (موتور، round-trip پروتکل، شارژ/اسمش، اوردرایو، سری، جدول رشته‌ها).
+- ✅ ۱۱۴ بررسی JVM (موتور، round-trip پروتکل، شارژ/اسمش، اوردرایو، سری، جدول رشته‌ها، محافظ dt=0/NaN، زمان‌بندی پاورآپ).
+- ✅ دانلود به‌روزرسانی با digest از نوع `sha256:` و امضای برنامه بررسی و سپس به نصب‌کننده تحویل شد.
 - ✅ امولاتور (API 36): انگلیسی پیش‌فرض، تغییر به فارسی، صفحه به‌روزرسانی با نوار درصد، تحویل به نصب‌کننده.
 - ⚠️ اتصال واقعی بلوتوث بین دو گوشی هنوز به دو گوشی فیزیکی نیاز دارد (امولاتور آداپتور بلوتوث ندارد).

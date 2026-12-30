@@ -125,6 +125,7 @@ public class GameEngine {
 
     public void step(float dt) {
         evWall = evPaddle = evScore = evPower = evWin = evShield = evSmash = evBumper = evOverdrive = false;
+        if (!(dt > 0f)) return;   // guards dt == 0 (division by zero in pvh/pvg) and NaN
         if (winner != 0) {
             if (goalFlash > 0) goalFlash = Math.max(0, goalFlash - dt * 1.2f);
             return;
@@ -148,18 +149,20 @@ public class GameEngine {
         hot = Math.max(0, hot - dt);
         if (goalFlash > 0) goalFlash = Math.max(0, goalFlash - dt * 1.6f);
 
+        if (!ballAlive) {
+            serveTimer -= dt;
+            if (serveTimer <= 0) serve();
+            return;
+        }
+
+        // Power-ups only live while the ball is in play: ticking them during the serve pause let
+        // one spawn, expire, or be swallowed by the centre serve with lastHitter == 0.
         if (pwType != PW_NONE) {
             pwLife -= dt;
             if (pwLife <= 0) { pwType = PW_NONE; pwCooldown = 5f; }
         } else {
             pwCooldown -= dt;
             if (pwCooldown <= 0) spawnPower();
-        }
-
-        if (!ballAlive) {
-            serveTimer -= dt;
-            if (serveTimer <= 0) serve();
-            return;
         }
 
         int n = 4;
@@ -258,7 +261,7 @@ public class GameEngine {
             bounce(false, gw);
         }
 
-        if (pwType != PW_NONE && dist(bx, by, pwX, pwY) < 5f + BALL_R) {
+        if (pwType != PW_NONE && lastHitter != 0 && dist(bx, by, pwX, pwY) < 5f + BALL_R) {
             applyPower();
         }
 
@@ -368,6 +371,7 @@ public class GameEngine {
     }
 
     public static float clamp(float v, float lo, float hi) {
+        if (Float.isNaN(v)) return (lo + hi) * 0.5f;
         return v < lo ? lo : (v > hi ? hi : v);
     }
 

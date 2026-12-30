@@ -8,13 +8,34 @@ device without a second phone.
 Usage: python tools/autoplay.py [seconds]
 """
 import io
+import os
+import shutil
 import subprocess
 import sys
 import time
 
 from PIL import Image
 
-ADB = r"C:\Users\iman-pc\AppData\Local\Android\Sdk\platform-tools\adb.exe"
+
+def find_adb():
+    """Locate adb without hard-coding a personal path: $ADB, then $ANDROID_HOME/$ANDROID_SDK_ROOT, then PATH."""
+    env = os.environ.get("ADB")
+    if env and os.path.exists(env):
+        return env
+    for var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        root = os.environ.get(var)
+        if root:
+            for name in ("adb.exe", "adb"):
+                cand = os.path.join(root, "platform-tools", name)
+                if os.path.exists(cand):
+                    return cand
+    found = shutil.which("adb")
+    if found:
+        return found
+    sys.exit("adb not found: set ANDROID_HOME or put adb on PATH")
+
+
+ADB = find_adb()
 ARENA_TOP = 336       # oy for a 1080x2400 screen
 ARENA_BOTTOM = 2064
 ARENA_W = 1080

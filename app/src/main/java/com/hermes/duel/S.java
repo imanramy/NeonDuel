@@ -108,6 +108,7 @@ public final class S {
             {"update_installing", "Download complete — opening the installer...", "دانلود کامل شد — در حال باز کردن نصب‌کننده..."},
             {"update_retry", "Retry update", "تلاش مجدد برای به‌روزرسانی"},
             {"update_failed", "Download failed: %s", "دانلود ناموفق: %s"},
+            {"update_corrupt", "Downloaded file failed security check", "فایل دانلودشده بررسی امنیتی را رد کرد"},
             {"update_no_apk", "No APK attached — opening the release page", "فایل APK در ریلیز نیست — صفحه انتشار باز می‌شود"},
             {"update_perm_toast", "To install, allow “Install unknown apps” for Neon Duel", "برای نصب به‌روزرسانی، «نصب برنامه‌های ناشناس» را برای Neon Duel روشن کنید"},
             {"update_manual_install", "Install failed — opening the release page", "نصب خودکار ممکن نشد؛ صفحه انتشار باز می‌شود"},

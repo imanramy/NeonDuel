@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -165,11 +166,25 @@ public class MainActivity extends Activity implements BtLink.Listener {
     @Override protected void onResume() {
         super.onResume();
         if (gameView != null && inGame) gameView.start();
-        if (pendingInstall != null && getPackageManager().canRequestPackageInstalls()) {
-            File f = pendingInstall;
-            String url = pendingInstallUrl;
+        if (pendingInstall != null) {
+            // Came back from the "install unknown apps" settings screen. Install only if the user
+            // actually granted it; otherwise drop the pending install so it cannot fire later from
+            // an unrelated resume, and leave a Retry button on the update screen.
+            final File f = pendingInstall;
+            final String url = pendingInstallUrl;
             pendingInstall = null;
             pendingInstallUrl = null;
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                if ("update".equals(root.getTag())) {
+                    if (updateStatus != null) updateStatus.setText(S.t("update_perm_toast"));
+                    if (updateAction != null) {
+                        updateAction.setEnabled(true);
+                        updateAction.setText(S.t("update_retry"));
+                        updateAction.setOnClickListener(v -> installApk(f, url));
+                    }
+                }
+                return;
+            }
             installApk(f, url);
         }
     }
@@ -424,7 +439,10 @@ public class MainActivity extends Activity implements BtLink.Listener {
                 showMenu();
             });
         }
-        UpdateChecker.download(this, info.apkUrl, "update.apk", new UpdateChecker.Progress() {
+        // one file per attempt: a cancelled download still finishing in the background must not
+        // overlap with a retry and corrupt the APK
+        final String name = "update-" + run + ".apk";
+        UpdateChecker.download(this, info.apkUrl, name, info.digest, new UpdateChecker.Progress() {
             @Override public void onProgress(int pct) {
                 if (run != updateRunId) return;
                 if (updateBar != null) updateBar.setProgress(pct);
@@ -433,6 +451,12 @@ public class MainActivity extends Activity implements BtLink.Listener {
 
             @Override public void onDone(File file) {
                 if (run != updateRunId) return;
+                if (!UpdateChecker.verifyApk(MainActivity.this, file)) {
+                    file.delete();
+                    updateFailed(info, S.t("update_corrupt"));
+                    return;
+                }
+                cleanupOldUpdates(file);
                 if (updateBar != null) updateBar.setProgress(100);
                 if (updateStatus != null) updateStatus.setText(S.t("update_installing"));
                 if (updateAction != null) updateAction.setEnabled(false);
@@ -441,14 +465,34 @@ public class MainActivity extends Activity implements BtLink.Listener {
 
             @Override public void onError(String message) {
                 if (run != updateRunId) return;
-                if (updateStatus != null) updateStatus.setText(S.f("update_failed", message));
-                if (updateAction != null) {
-                    updateAction.setEnabled(true);
-                    updateAction.setText(S.t("update_retry"));
-                    updateAction.setOnClickListener(v -> startUpdateDownload(info));
-                }
+                updateFailed(info, message);
             }
         });
+    }
+
+    private void updateFailed(final UpdateChecker.Release info, String message) {
+        if (updateBar != null) updateBar.setProgress(0);
+        if (updateStatus != null) updateStatus.setText(S.f("update_failed", message));
+        if (updateAction != null) {
+            updateAction.setEnabled(true);
+            updateAction.setText(S.t("update_retry"));
+            updateAction.setOnClickListener(v -> startUpdateDownload(info));
+        }
+    }
+
+    /** Removes older downloaded update APKs so only the verified one stays on disk. */
+    private void cleanupOldUpdates(File keep) {
+        try {
+            File dir = getExternalFilesDir(null);
+            if (dir == null) return;
+            File[] files = dir.listFiles();
+            if (files == null) return;
+            for (File f : files) {
+                if (!f.isFile() || f.equals(keep)) continue;
+                String n = f.getName();
+                if (n.startsWith("update-") && n.endsWith(".apk") || "update.apk".equals(n)) f.delete();
+            }
+        } catch (Exception ignored) {}
     }
 
     private void installApk(File apk, String fallbackUrl) {
@@ -469,6 +513,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
             Intent i = new Intent(Intent.ACTION_VIEW);
             i.setDataAndType(uri, "application/vnd.android.package-archive");
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            i.setClipData(ClipData.newRawUri("apk", uri));   // some OEM installers only honour the grant on the clip
             startActivity(i);
         } catch (Exception e) {
             toast(S.t("update_manual_install"));
