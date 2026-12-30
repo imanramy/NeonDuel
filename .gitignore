@@ -18,3 +18,6 @@ tools/__pycache__/
 .gh_token
 # graphify output (local analysis)
 graphify-out/
+
+# reference docs (not part of the project)
+*.docx
