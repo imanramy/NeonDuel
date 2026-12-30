@@ -352,7 +352,7 @@ public class GameView extends View {
         int maxScore = Math.max(e.sh, e.sg);
         if (e.winner == 0 && maxScore == GameEngine.WIN_SCORE - 1 && prevMaxScore < GameEngine.WIN_SCORE - 1) {
             play(9);
-            addPopup("مچ‌پوینت!", GameEngine.W / 2f, GameEngine.H / 2f - 12f, C_FREEZE, 1.4f);
+            addPopup(S.t("g_matchpoint") + "!", GameEngine.W / 2f, GameEngine.H / 2f - 12f, C_FREEZE, 1.4f);
         }
         prevHot = e.hot;
         prevRally = e.rally;
@@ -841,14 +841,14 @@ public class GameView extends View {
         tp.setTextAlign(Paint.Align.LEFT);
         tp.setColor(myColor);
         tp.setTextSize(base * 0.9f);
-        c.drawText("شما", base * 0.9f, top, tp);
+        c.drawText(S.t("g_you"), base * 0.9f, top, tp);
         tp.setTextSize(base * 1.9f * pop);
         c.drawText(String.valueOf(myScore), base * 0.9f, top + base * 1.7f, tp);
 
         tp.setTextAlign(Paint.Align.RIGHT);
         tp.setColor(oppColor);
         tp.setTextSize(base * 0.9f);
-        c.drawText("حریف", w - base * 0.9f, top, tp);
+        c.drawText(S.t("g_opp"), w - base * 0.9f, top, tp);
         tp.setTextSize(base * 1.9f * pop);
         c.drawText(String.valueOf(oppScore), w - base * 0.9f, top + base * 1.7f, tp);
 
@@ -856,26 +856,26 @@ public class GameView extends View {
         tp.setTextAlign(Paint.Align.CENTER);
         tp.setTextSize(base * 0.7f);
         tp.setColor(0x99AAB4CC);
-        c.drawText("تا " + GameEngine.WIN_SCORE + " امتیاز", w / 2f, top + base * 0.4f, tp);
+        c.drawText(S.f("g_to_points", GameEngine.WIN_SCORE), w / 2f, top + base * 0.4f, tp);
 
         // series (best of 3)
         tp.setTextSize(base * 0.72f);
         tp.setColor(0xFFE0E8FF);
         int mySeries = host ? e.seriesH : e.seriesG;
         int oppSeries = host ? e.seriesG : e.seriesH;
-        c.drawText("سری " + mySeries + " - " + oppSeries, w / 2f, top + base * 1.05f, tp);
+        c.drawText(S.f("g_series", mySeries, oppSeries), w / 2f, top + base * 1.05f, tp);
 
         if (e.rally >= 3 && e.winner == 0) {
             tp.setTextSize(base * 0.72f);
             tp.setColor(e.overdrive() ? C_SMASH : 0xFFE0E8FF);
-            c.drawText("رالی " + e.rally, w / 2f, top + base * 1.68f, tp);
+            c.drawText(S.f("g_rally", e.rally), w / 2f, top + base * 1.68f, tp);
         }
 
         if (latencyMs >= 0 && !cfg.practice && e.winner == 0) {
             int col = latencyMs < 60 ? 0xFF7CFF6B : (latencyMs < 140 ? 0xFFFFD23F : 0xFFFF5A5A);
             tp.setTextSize(base * 0.6f);
             tp.setColor(col);
-            c.drawText("تأخیر " + latencyMs + "ms", w / 2f, top + base * 2.3f, tp);
+            c.drawText(S.f("g_latency", latencyMs), w / 2f, top + base * 2.3f, tp);
         }
 
         // match point banner: compact pill at the very top + pulsing red frame around the arena
@@ -889,7 +889,7 @@ public class GameView extends View {
             c.drawRoundRect(rect, ph / 2f, ph / 2f, p);
             tp.setTextSize(base * 0.72f);
             tp.setColor(Color.argb((int) (150 + 105 * pulse), 255, 235, 235));
-            c.drawText("مچ‌پوینت", w / 2f, py + ph * 0.7f, tp);
+            c.drawText(S.t("g_matchpoint"), w / 2f, py + ph * 0.7f, tp);
 
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(base * 0.09f);
@@ -909,7 +909,7 @@ public class GameView extends View {
                 } else {
                     tp.setTextSize(base * 1.1f);
                     tp.setColor(0xCCFFFFFF);
-                    c.drawText("آماده!", w / 2f + sx, h / 2f + sy + base * 0.4f, tp);
+                    c.drawText(S.t("g_ready"), w / 2f + sx, h / 2f + sy + base * 0.4f, tp);
                 }
             } else if (goFlash > 0) {
                 tp.setTextSize(base * 2.4f * (0.6f + goFlash));
@@ -929,7 +929,7 @@ public class GameView extends View {
         tp.setTextSize(base * 0.62f);
         tp.setColor(0x99E8EEFF);
         tp.setTextAlign(Paint.Align.CENTER);
-        c.drawText("خروج", w / 2f, by0 + bh * 0.68f, tp);
+        c.drawText(S.t("g_exit"), w / 2f, by0 + bh * 0.68f, tp);
     }
 
     private void drawResult(Canvas c, int w, int h) {
@@ -946,7 +946,7 @@ public class GameView extends View {
         tp.setTextAlign(Paint.Align.CENTER);
         tp.setTextSize(base * 1.5f);
         tp.setColor(iWon ? C_WIDE : C_DANGER);
-        c.drawText(iWon ? "بردی!" : "باختی!", w / 2f, h / 2f - base * 1.2f, tp);
+        c.drawText(iWon ? S.t("g_win") : S.t("g_lose"), w / 2f, h / 2f - base * 1.2f, tp);
 
         tp.setTextSize(base * 0.95f);
         tp.setColor(0xFFFFFFFF);
@@ -956,21 +956,21 @@ public class GameView extends View {
             boolean iWonSeries = e.seriesWon(host ? 1 : 2);
             tp.setTextSize(base * 0.62f);
             tp.setColor(iWonSeries ? C_FREEZE : 0xFFB9C6FF);
-            c.drawText(iWonSeries ? "برنده سری! 🏆" : "سری را واگذار کردی", w / 2f, h / 2f + base * 0.8f, tp);
+            c.drawText(iWonSeries ? S.t("g_series_win") : S.t("g_series_lost"), w / 2f, h / 2f + base * 0.8f, tp);
         } else if (e.maxRally > 0) {
             tp.setTextSize(base * 0.5f);
             tp.setColor(0xFFB9C6FF);
-            c.drawText("بهترین رالی: " + e.maxRally, w / 2f, h / 2f + base * 0.8f, tp);
+            c.drawText(S.f("g_best_rally", e.maxRally), w / 2f, h / 2f + base * 0.8f, tp);
         }
 
         tp.setTextSize(base * 0.55f);
         tp.setColor(0xB3FFFFFF);
-        String hint = host ? "برای بازی مجدد ضربه بزنید" : "برای درخواست بازی مجدد ضربه بزنید";
+        String hint = host ? S.t("g_tap_replay") : S.t("g_tap_request");
         c.drawText(hint, w / 2f, h / 2f + base * 1.8f, tp);
 
         if (!host && guestWaiting) {
             tp.setColor(C_FREEZE);
-            c.drawText("در انتظار میزبان...", w / 2f, h / 2f + base * 2.7f, tp);
+            c.drawText(S.t("g_waiting_host"), w / 2f, h / 2f + base * 2.7f, tp);
         }
     }
 }

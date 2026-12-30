@@ -29,6 +29,7 @@ public class EngineTest {
         twoPhoneSync();
         longRallyStability();
         versionCompare();
+        localisation();
         System.out.println(failures == 0 ? "ALL TESTS PASSED" : failures + " TEST(S) FAILED");
         if (failures > 0) System.exit(1);
     }
@@ -505,6 +506,36 @@ public class EngineTest {
         check("suffixes are ignored", Version.compare("3.1.0-beta", "3.1") == 0);
         check("longer release beats short version", Version.compare("0.118.3", "0.1") > 0);
         check("empty version is never newer", Version.compare("", "3.1") < 0);
+    }
+
+
+    private static void localisation() {
+        // default language is English, before anything calls S.set
+        check("default language is English", "en".equals(S.code()) && "Host game".equals(S.t("btn_host")));
+        S.set(S.FA);
+        check("Persian switches every label", "fa".equals(S.code()) && "میزبانی بازی".equals(S.t("btn_host")));
+        check("formatted strings interpolate", S.f("g_to_points", 7).contains("7") && S.f("g_to_points", 7).contains("امتیاز"));
+        S.set(S.EN);
+        check("switching back restores English", "Host game".equals(S.t("btn_host")) && S.f("g_to_points", 7).contains("points"));
+        check("unknown key falls back to its own name", "no_such_key".equals(S.t("no_such_key")));
+
+        // table integrity: every row has 3 non-empty cells, keys are unique, both languages differ
+        java.util.HashSet<String> keys = new java.util.HashSet<>();
+        boolean allFilled = true;
+        int same = 0;
+        for (int i = 0; i < S.rowCount(); i++) {
+            String k = S.keyAt(i), en = S.enAt(i), fa = S.faAt(i);
+            if (k == null || k.isEmpty() || en == null || en.isEmpty() || fa == null || fa.isEmpty()) allFilled = false;
+            if (!keys.add(k)) allFilled = false;
+            if (en.equals(fa)) same++;
+        }
+        check("string table is complete and unique (" + S.rowCount() + " keys)", allFilled);
+        check("persian translations are actually translated (" + same + " identical)", same <= 2);
+        check("help screen has 16 lines", S.helpLines().length == 16);
+        S.set(S.FA);
+        boolean faHelp = S.helpLines()[0].contains("بلوتوث");
+        S.set(S.EN);
+        check("help lines follow the language", faHelp && S.helpLines()[0].contains("Bluetooth"));
     }
 
     private static void longRallyStability() {

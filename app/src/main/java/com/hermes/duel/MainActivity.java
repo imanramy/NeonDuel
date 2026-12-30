@@ -74,6 +74,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
     private SharedPreferences prefs;
     private boolean soundOn = true, vibOn = true;
     private int aiLevel = 1;
+    private String lang = S.EN;
     private long pingSentAt = 0;
     private boolean statsRecorded = false;
 
@@ -89,8 +90,8 @@ public class MainActivity extends Activity implements BtLink.Listener {
                 if (d != null) addDeviceRow(d, true);
             } else if (BluetoothAdapter.ACTION_DISCOVERY_FINISHED.equals(action)) {
                 scanning = false;
-                if (scanButton != null) scanButton.setText("جستجوی مجدد");
-                if (joinStatus != null) joinStatus.setText("جستجو تمام شد. دستگاه‌های بالا را ببینید.");
+                if (scanButton != null) scanButton.setText(S.t("scan_again"));
+                if (joinStatus != null) joinStatus.setText(S.t("scan_done"));
             }
         }
     };
@@ -118,6 +119,8 @@ public class MainActivity extends Activity implements BtLink.Listener {
         soundOn = prefs.getBoolean("sound", true);
         vibOn = prefs.getBoolean("vibrate", true);
         aiLevel = prefs.getInt("ai", 1);
+        lang = prefs.getString("lang", S.EN);
+        S.set(lang);
         showMenu();
     }
 
@@ -215,7 +218,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
     private LinearLayout column() {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        col.setLayoutDirection(S.fa() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.setPadding(dp(24), dp(28), dp(24), dp(24));
         return col;
@@ -234,6 +237,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
     // ------------------------------------------------------------------ menu
 
     private void showMenu() {
+        updateRunId++;
         unregisterReceiverSafely();
         if (gameView != null) { gameView.stop(); gameView = null; }
         inGame = false;
@@ -245,8 +249,8 @@ public class MainActivity extends Activity implements BtLink.Listener {
 
         // update banner (only when a newer release exists on GitHub)
         if (updateInfo != null && updateInfo.newer) {
-            Button upd = button("نسخه " + updateInfo.version + " موجود است — به‌روزرسانی", C_WIDE, true);
-            upd.setOnClickListener(v -> startUpdate(upd));
+            Button upd = button(S.f("update_banner", updateInfo.version), C_WIDE, true);
+            upd.setOnClickListener(v -> showUpdateScreen());
             LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             ulp.setMargins(0, 0, 0, dp(14));
@@ -258,7 +262,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
         title.setLetterSpacing(0.18f);
         col.addView(title);
 
-        TextView sub = text("دوئل نئونی دو نفره روی بلوتوث", 16, C_TEXT, false);
+        TextView sub = text(S.t("app_sub"), 16, C_TEXT, false);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         slp.setMargins(0, dp(6), 0, dp(10));
@@ -272,27 +276,27 @@ public class MainActivity extends Activity implements BtLink.Listener {
         stats.setLayoutParams(stlp);
         col.addView(stats);
 
-        Button host = button("میزبانی بازی", C_CYAN, true);
+        Button host = button(S.t("btn_host"), C_CYAN, true);
         host.setOnClickListener(v -> onHostClicked());
         col.addView(host);
 
-        Button join = button("پیوستن به بازی", C_MAGENTA, false);
+        Button join = button(S.t("btn_join"), C_MAGENTA, false);
         join.setOnClickListener(v -> onJoinClicked());
         col.addView(join);
 
-        Button solo = button("تمرین با کامپیوتر (سختی: " + aiLabel(aiLevel) + ")", C_WIDE, false);
+        Button solo = button(S.f("btn_practice", aiLabel(aiLevel)), C_WIDE, false);
         solo.setOnClickListener(v -> startPractice());
         col.addView(solo);
 
-        Button settings = button("تنظیمات", C_WALL, false);
+        Button settings = button(S.t("btn_settings"), C_WALL, false);
         settings.setOnClickListener(v -> showSettings());
         col.addView(settings);
 
-        Button help = button("راهنما", C_DIM, false);
+        Button help = button(S.t("btn_help"), C_DIM, false);
         help.setOnClickListener(v -> showHelp());
         col.addView(help);
 
-        TextView foot = text("بدون اینترنت  •  بدون سرور  •  مستقیم بین دو گوشی", 12, C_DIM, false);
+        TextView foot = text(S.t("footer"), 12, C_DIM, false);
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         flp.setMargins(0, dp(18), 0, 0);
@@ -303,7 +307,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // version pinned to the very bottom of the first screen
-        TextView ver = text("نسخه " + appVersion() + "  •  github.com/" + UpdateChecker.REPO, 12, C_DIM, false);
+        TextView ver = text(S.f("version_fmt", appVersion(), UpdateChecker.REPO), 12, C_DIM, false);
         FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -328,7 +332,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
         if (updateChecking) return;
         if (updateChecked && !manual) return;
         updateChecking = true;
-        if (manual) toast("در حال بررسی به‌روزرسانی...");
+        if (manual) toast(S.t("checking"));
         UpdateChecker.check(appVersion(), r -> {
             updateChecking = false;
             updateChecked = true;
@@ -336,37 +340,113 @@ public class MainActivity extends Activity implements BtLink.Listener {
             updateInfo = r;
             boolean hasUpdate = r != null && r.newer;
             if (manual) {
-                if (r == null) toast("اتصال به GitHub برقرار نشد");
-                else if (r.newer) toast("نسخه " + r.version + " موجود است");
-                else toast("برنامه به‌روز است (نسخه " + appVersion() + ")");
+                if (r == null) toast(S.t("no_connection"));
+                else if (r.newer) toast(S.f("update_found", r.version));
+                else toast(S.f("up_to_date", appVersion()));
             }
             if (hasUpdate != hadUpdate && "menu".equals(root.getTag())) showMenu();
         });
     }
 
-    private void startUpdate(final Button b) {
+    /** In-app update screen: title, neon progress bar with %, status line, notes, cancel/retry. */
+    private void showUpdateScreen() {
         final UpdateChecker.Release info = updateInfo;
         if (info == null) return;
+
+        LinearLayout col = column();
+        col.setGravity(Gravity.CENTER);
+
+        col.addView(text(S.f("update_title", info.version), 24, C_CYAN, true));
+
+        updateBar = new NeonProgressView(this);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(96));
+        blp.setMargins(0, dp(26), 0, dp(10));
+        updateBar.setLayoutParams(blp);
+        col.addView(updateBar);
+
+        updateStatus = text(S.t("update_downloading"), 15, C_TEXT, false);
+        col.addView(updateStatus);
+
+        // release notes (first few lines)
+        if (info.notes != null && !info.notes.trim().isEmpty()) {
+            TextView notesTitle = text(S.t("update_notes"), 14, C_CYAN, true);
+            LinearLayout.LayoutParams ntlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ntlp.setMargins(0, dp(26), 0, dp(6));
+            notesTitle.setLayoutParams(ntlp);
+            col.addView(notesTitle);
+
+            TextView notes = text(info.notes.trim(), 13, C_DIM, false);
+            notes.setGravity(Gravity.START);
+            notes.setLineSpacing(dp(3), 1f);
+            col.addView(notes);
+        }
+
+        updateAction = button(S.t("cancel"), C_DIM, false);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        alp.setMargins(0, dp(28), 0, 0);
+        updateAction.setLayoutParams(alp);
+        updateAction.setOnClickListener(v -> {
+            updateRunId++;              // cancel any download in flight
+            showMenu();
+        });
+        col.addView(updateAction);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(col);
+        setScreen(sv, "update");
+
         if (info.apkUrl == null || info.apkUrl.isEmpty()) {
+            toast(S.t("update_no_apk"));
             openUrl(info.pageUrl);
+            showMenu();
             return;
         }
-        b.setEnabled(false);
-        b.setText("در حال دانلود... ۰٪");
+        startUpdateDownload(info);
+    }
+
+    private NeonProgressView updateBar;
+    private TextView updateStatus;
+    private Button updateAction;
+    private int updateRunId = 0;
+
+    private void startUpdateDownload(final UpdateChecker.Release info) {
+        final int run = ++updateRunId;
+        if (updateBar != null) updateBar.setProgress(0);
+        if (updateStatus != null) updateStatus.setText(S.t("update_downloading"));
+        if (updateAction != null) {
+            updateAction.setText(S.t("cancel"));
+            updateAction.setEnabled(true);
+            updateAction.setOnClickListener(v -> {
+                updateRunId++;
+                showMenu();
+            });
+        }
         UpdateChecker.download(this, info.apkUrl, "update.apk", new UpdateChecker.Progress() {
             @Override public void onProgress(int pct) {
-                b.setText("در حال دانلود... " + pct + "٪");
+                if (run != updateRunId) return;
+                if (updateBar != null) updateBar.setProgress(pct);
+                if (updateStatus != null) updateStatus.setText(S.f("update_downloading_pct", pct));
             }
 
             @Override public void onDone(File file) {
-                b.setText("در حال نصب...");
+                if (run != updateRunId) return;
+                if (updateBar != null) updateBar.setProgress(100);
+                if (updateStatus != null) updateStatus.setText(S.t("update_installing"));
+                if (updateAction != null) updateAction.setEnabled(false);
                 installApk(file, info.pageUrl);
             }
 
             @Override public void onError(String message) {
-                b.setEnabled(true);
-                b.setText("تلاش مجدد برای به‌روزرسانی");
-                toast("دانلود ناموفق: " + message);
+                if (run != updateRunId) return;
+                if (updateStatus != null) updateStatus.setText(S.f("update_failed", message));
+                if (updateAction != null) {
+                    updateAction.setEnabled(true);
+                    updateAction.setText(S.t("update_retry"));
+                    updateAction.setOnClickListener(v -> startUpdateDownload(info));
+                }
             }
         });
     }
@@ -378,7 +458,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
             if (!getPackageManager().canRequestPackageInstalls()) {
                 pendingInstall = apk;
                 pendingInstallUrl = fallbackUrl;
-                toast("برای نصب به‌روزرسانی، «نصب برنامه‌های ناشناس» را برای Neon Duel روشن کنید");
+                toast(S.t("update_perm_toast"));
                 try {
                     startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:" + getPackageName())));
@@ -391,7 +471,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
         } catch (Exception e) {
-            toast("نصب خودکار ممکن نشد؛ صفحه انتشار باز می‌شود");
+            toast(S.t("update_manual_install"));
             openUrl(fallbackUrl);
         }
     }
@@ -403,20 +483,19 @@ public class MainActivity extends Activity implements BtLink.Listener {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
         } catch (Exception e) {
-            toast("مرورگر پیدا نشد");
+            toast(S.t("no_browser"));
         }
     }
 
     private String aiLabel(int lv) {
-        return lv == 0 ? "آسان" : (lv == 1 ? "متوسط" : "سخت");
+        return lv == 0 ? S.t("easy") : (lv == 1 ? S.t("normal") : S.t("hard"));
     }
 
     private String statsLine() {
         int w = prefs.getInt("wins", 0), l = prefs.getInt("losses", 0);
         int best = prefs.getInt("bestRally", 0), streak = prefs.getInt("streak", 0);
-        if (w == 0 && l == 0) return "اولین بازی‌ات را شروع کن!";
-        return "برد " + w + "  •  باخت " + l + "  •  بهترین رالی " + best
-                + (streak >= 2 ? "  •  " + streak + " برد پیاپی" : "");
+        if (w == 0 && l == 0) return S.t("stats_first");
+        return S.f("stats_wl", w, l, best) + (streak >= 2 ? S.f("stats_streak", streak) : "");
     }
 
     // ------------------------------------------------------------------ settings
@@ -425,19 +504,50 @@ public class MainActivity extends Activity implements BtLink.Listener {
         LinearLayout col = column();
         col.setGravity(Gravity.CENTER_VERTICAL);
 
-        col.addView(text("تنظیمات", 24, C_CYAN, true));
+        col.addView(text(S.t("settings_title"), 24, C_CYAN, true));
 
-        col.addView(settingRow("صدا", soundOn, v -> {
+        col.addView(settingRow(S.t("sound"), soundOn, v -> {
             soundOn = v;
             prefs.edit().putBoolean("sound", v).apply();
         }));
 
-        col.addView(settingRow("لرزش", vibOn, v -> {
+        col.addView(settingRow(S.t("vibration"), vibOn, v -> {
             vibOn = v;
             prefs.edit().putBoolean("vibrate", v).apply();
         }));
 
-        TextView dl = text("سختی حریف کامپیوتری", 15, C_TEXT, false);
+        // language: English / فارسی (applies immediately)
+        TextView ll = text(S.t("language"), 15, C_TEXT, false);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.setMargins(0, dp(18), 0, dp(4));
+        ll.setLayoutParams(llp);
+        col.addView(ll);
+
+        LinearLayout langRow = new LinearLayout(this);
+        langRow.setOrientation(LinearLayout.HORIZONTAL);
+        langRow.setLayoutDirection(S.fa() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+        String[] langCodes = {S.EN, S.FA};
+        String[] langLabels = {"English", "فارسی"};
+        for (int i = 0; i < 2; i++) {
+            final String code = langCodes[i];
+            Button lb = button(langLabels[i], C_CYAN, lang.equals(code));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMargins(dp(4), dp(4), dp(4), dp(4));
+            lb.setLayoutParams(lp);
+            lb.setTextSize(15);
+            lb.setOnClickListener(v -> {
+                lang = code;
+                S.set(code);
+                prefs.edit().putString("lang", code).apply();
+                showSettings();
+            });
+            langRow.addView(lb);
+        }
+        col.addView(langRow);
+
+        TextView dl = text(S.t("difficulty"), 15, C_TEXT, false);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         dlp.setMargins(0, dp(22), 0, dp(6));
@@ -446,8 +556,8 @@ public class MainActivity extends Activity implements BtLink.Listener {
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        String[] labels = {"آسان", "متوسط", "سخت"};
+        row.setLayoutDirection(S.fa() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
+        String[] labels = {S.t("easy"), S.t("normal"), S.t("hard")};
         int[] colors = {C_WIDE, C_FREEZE, C_DANGER};
         Button[] btns = new Button[3];
         for (int i = 0; i < 3; i++) {
@@ -468,7 +578,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
         }
         col.addView(row);
 
-        Button reset = button("صفر کردن آمار", C_DIM, false);
+        Button reset = button(S.t("reset_stats"), C_DIM, false);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.setMargins(0, dp(28), 0, 0);
@@ -476,16 +586,16 @@ public class MainActivity extends Activity implements BtLink.Listener {
         reset.setOnClickListener(v -> {
             prefs.edit().putInt("wins", 0).putInt("losses", 0)
                     .putInt("bestRally", 0).putInt("streak", 0).apply();
-            toast("آمار پاک شد");
+            toast(S.t("stats_cleared"));
             showSettings();
         });
         col.addView(reset);
 
-        Button check = button("بررسی به‌روزرسانی", C_CYAN, false);
+        Button check = button(S.t("check_updates"), C_CYAN, false);
         check.setOnClickListener(v -> checkForUpdate(true));
         col.addView(check);
 
-        Button back = button("بازگشت", C_CYAN, false);
+        Button back = button(S.t("back"), C_CYAN, false);
         back.setOnClickListener(v -> showMenu());
         col.addView(back);
 
@@ -499,7 +609,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
     private LinearLayout settingRow(String label, boolean value, OnToggle cb) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        row.setLayoutDirection(S.fa() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         row.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -510,7 +620,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         t.setLayoutParams(tlp);
-        t.setGravity(Gravity.RIGHT);
+        t.setGravity(S.fa() ? Gravity.RIGHT : Gravity.LEFT);
         row.addView(t);
 
         Switch sw = new Switch(this);
@@ -524,29 +634,12 @@ public class MainActivity extends Activity implements BtLink.Listener {
         LinearLayout col = column();
         col.setGravity(Gravity.CENTER_VERTICAL);
 
-        col.addView(text("راهنمای بازی", 24, C_CYAN, true));
+        col.addView(text(S.t("help_title"), 24, C_CYAN, true));
 
-        String[] lines = {
-                "۱. بلوتوث هر دو گوشی را روشن کنید.",
-                "۲. گوشی اول: «میزبانی بازی» را بزنید.",
-                "۳. گوشی دوم: «پیوستن به بازی» را بزنید و گوشی اول را انتخاب کنید.",
-                "۴. هر بازیکن پدال خودش را با کشیدن انگشت روی صفحه حرکت می‌دهد.",
-                "۵. توپ را از دست نده؛ هر کس زودتر ۷ امتیاز بگیرد برنده است.",
-                "۶. توپ را با لبه پدال بزن تا زاویه تندتر و چرخش بگیرد.",
-                "۷. مکعب‌ها را با توپ بگیر (برای کسی که آخرین ضربه را زده فعال می‌شوند):",
-                "   • سبز: پدال ۷ ثانیه ۴۵٪ پهن‌تر",
-                "   • زرد: پدال حریف ۳٫۵ ثانیه منجمد",
-                "   • آبی: سپر دیواری ۶ ثانیه جلوی دروازه‌ات؛ توپ را برمی‌گرداند و می‌توانی دورش را بزنی",
-                "   • بنفش: توپ ۴٫۵ ثانیه کند می‌شود و کنترل رالی آسان‌تر است",
-                "۸. شارژ و اسمش: انگشت را ثابت نگه دار تا نوار شارژ طلایی شود، بعد ضربه بزن؛ ضربه «اسمش» سریع‌تر و سخت‌تر برمی‌گردد. شارژ حریف را هم می‌بینی!",
-                "۹. اوردرایو: اگر رالی به ۸ برسد، سپر مرکزی وارد میدان می‌شود و زمین قرمز می‌شود.",
-                "۱۰. سری بهترین از ۳: هر برد یک امتیاز سری است؛ با ۲ برد برنده سری می‌شوی.",
-                "۱۱. دکمه «خروج» پایین صفحه شما را به منو برمی‌گرداند.",
-                "۱۲. اگر ارتباط قطع شد، دوباره از منو وصل شوید."
-        };
+        String[] lines = S.helpLines();
         for (String s : lines) {
             TextView t = text(s, 15, C_TEXT, false);
-            t.setGravity(Gravity.RIGHT);
+            t.setGravity(S.fa() ? Gravity.RIGHT : Gravity.LEFT);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.setMargins(0, dp(12), 0, 0);
@@ -554,7 +647,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
             col.addView(t);
         }
 
-        Button back = button("بازگشت", C_CYAN, false);
+        Button back = button(S.t("back"), C_CYAN, false);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.setMargins(0, dp(30), 0, 0);
@@ -597,7 +690,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
             pendingAction = null;
             if (r != null) r.run();
         } else {
-            toast("برای اتصال بلوتوث، مجوز «دستگاه‌های نزدیک» لازم است.");
+            toast(S.t("perm_needed"));
         }
     }
 
@@ -609,7 +702,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
                 pendingAction = null;
                 if (r != null) r.run();
             } else {
-                toast("بلوتوث خاموش است.");
+                toast(S.t("bt_off"));
             }
         }
     }
@@ -617,7 +710,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
     // ------------------------------------------------------------------ host flow
 
     private void onHostClicked() {
-        if (adapter == null) { toast("این گوشی از بلوتوث پشتیبانی نمی‌کند."); return; }
+        if (adapter == null) { toast(S.t("bt_unsupported")); return; }
         if (!hasBtPermissions()) {
             pendingAction = this::onHostClicked;
             requestBtPermissions();
@@ -627,7 +720,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
             pendingAction = this::onHostClicked;
             try {
                 startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_ENABLE);
-            } catch (Exception e) { toast("بلوتوث را روشن کنید."); }
+            } catch (Exception e) { toast(S.t("turn_on_bt")); }
             return;
         }
         beginHost();
@@ -650,15 +743,15 @@ public class MainActivity extends Activity implements BtLink.Listener {
     private String myName() {
         try {
             String n = adapter.getName();
-            return n == null ? "این گوشی" : n;
-        } catch (SecurityException e) { return "این گوشی"; }
+            return n == null ? S.t("this_phone") : n;
+        } catch (SecurityException e) { return S.t("this_phone"); }
     }
 
     private void showHostScreen() {
         LinearLayout col = column();
         col.setGravity(Gravity.CENTER);
 
-        col.addView(text("میزبانی بازی", 26, C_CYAN, true));
+        col.addView(text(S.t("host_title"), 26, C_CYAN, true));
 
         ProgressBar pb = new ProgressBar(this);
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(48), dp(48));
@@ -666,24 +759,23 @@ public class MainActivity extends Activity implements BtLink.Listener {
         pb.setLayoutParams(plp);
         col.addView(pb);
 
-        col.addView(text("در انتظار بازیکن دوم...", 20, C_TEXT, true));
+        col.addView(text(S.t("host_waiting"), 20, C_TEXT, true));
 
-        TextView name = text("نام این دستگاه:  " + myName(), 15, C_CYAN, false);
+        TextView name = text(S.f("host_device", myName()), 15, C_CYAN, false);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         nlp.setMargins(0, dp(22), 0, 0);
         name.setLayoutParams(nlp);
         col.addView(name);
 
-        TextView hint = text("این گوشی تا ۵ دقیقه برای گوشی‌های اطراف قابل شناسایی است.\n"
-                + "روی گوشی دوم «پیوستن به بازی» را بزنید و همین نام را انتخاب کنید.", 14, C_DIM, false);
+        TextView hint = text(S.t("host_hint"), 14, C_DIM, false);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hlp.setMargins(0, dp(12), 0, 0);
         hint.setLayoutParams(hlp);
         col.addView(hint);
 
-        Button cancel = button("لغو", C_MAGENTA, false);
+        Button cancel = button(S.t("cancel"), C_MAGENTA, false);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.setMargins(0, dp(36), 0, 0);
@@ -700,7 +792,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
     // ------------------------------------------------------------------ join flow
 
     private void onJoinClicked() {
-        if (adapter == null) { toast("این گوشی از بلوتوث پشتیبانی نمی‌کند."); return; }
+        if (adapter == null) { toast(S.t("bt_unsupported")); return; }
         if (!hasBtPermissions()) {
             pendingAction = this::onJoinClicked;
             requestBtPermissions();
@@ -710,7 +802,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
             pendingAction = this::onJoinClicked;
             try {
                 startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_ENABLE);
-            } catch (Exception e) { toast("بلوتوث را روشن کنید."); }
+            } catch (Exception e) { toast(S.t("turn_on_bt")); }
             return;
         }
         beginJoin();
@@ -726,9 +818,9 @@ public class MainActivity extends Activity implements BtLink.Listener {
         LinearLayout col = column();
         col.setGravity(Gravity.TOP);
 
-        col.addView(text("پیوستن به بازی", 26, C_MAGENTA, true));
+        col.addView(text(S.t("join_title"), 26, C_MAGENTA, true));
 
-        joinStatus = text("یکی از دستگاه‌های زیر را انتخاب کنید:", 14, C_DIM, false);
+        joinStatus = text(S.t("join_pick"), 14, C_DIM, false);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         slp.setMargins(0, dp(10), 0, dp(10));
@@ -737,14 +829,14 @@ public class MainActivity extends Activity implements BtLink.Listener {
 
         deviceList = new LinearLayout(this);
         deviceList.setOrientation(LinearLayout.VERTICAL);
-        deviceList.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        deviceList.setLayoutDirection(S.fa() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         col.addView(deviceList);
 
-        scanButton = button("جستجوی دستگاه جدید", C_CYAN, false);
+        scanButton = button(S.t("scan"), C_CYAN, false);
         scanButton.setOnClickListener(v -> startScan());
         col.addView(scanButton);
 
-        Button back = button("بازگشت", C_DIM, false);
+        Button back = button(S.t("back"), C_DIM, false);
         back.setOnClickListener(v -> showMenu());
         col.addView(back);
 
@@ -768,14 +860,12 @@ public class MainActivity extends Activity implements BtLink.Listener {
             if (adapter.isDiscovering()) adapter.cancelDiscovery();
             boolean started = adapter.startDiscovery();
             scanning = started;
-            if (scanButton != null) scanButton.setText(started ? "در حال جستجو..." : "جستجوی دستگاه جدید");
+            if (scanButton != null) scanButton.setText(started ? S.t("scanning") : S.t("scan"));
             if (joinStatus != null) {
-                joinStatus.setText(started
-                        ? "در حال جستجو... گوشی میزبان را در حالت «میزبانی» قرار دهید."
-                        : "جستجو ممکن نشد. مجوزها را بررسی کنید.");
+                joinStatus.setText(started ? S.t("scan_started") : S.t("scan_failed"));
             }
         } catch (SecurityException e) {
-            toast("مجوز جستجوی بلوتوث داده نشده است.");
+            toast(S.t("bt_scan_perm"));
         }
     }
 
@@ -791,13 +881,13 @@ public class MainActivity extends Activity implements BtLink.Listener {
         if (key == null || devices.containsKey(key)) return;
         devices.put(key, d);
         if (deviceList == null) return;
-        if (name == null || name.trim().isEmpty()) name = "دستگاه ناشناس";
+        if (name == null || name.trim().isEmpty()) name = S.t("unknown_device");
 
         TextView row = new TextView(this);
-        row.setText(name + (fromScan ? "  •  یافت شد" : "  •  جفت‌شده") + "\n" + key);
+        row.setText(name + (fromScan ? S.t("found_tag") : S.t("bonded_tag")) + "\n" + key);
         row.setTextSize(15);
         row.setTextColor(C_TEXT);
-        row.setGravity(Gravity.RIGHT);
+        row.setGravity(S.fa() ? Gravity.RIGHT : Gravity.LEFT);
         row.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         GradientDrawable bg = new GradientDrawable();
@@ -818,7 +908,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
     private void connectTo(BluetoothDevice d) {
         try { if (adapter.isDiscovering()) adapter.cancelDiscovery(); } catch (Exception ignored) {}
         unregisterReceiverSafely();
-        if (joinStatus != null) joinStatus.setText("در حال اتصال...");
+        if (joinStatus != null) joinStatus.setText(S.t("connecting"));
         if (link != null) link.close();
         link = new BtLink();
         link.setListener(this);
@@ -841,7 +931,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
     // ------------------------------------------------------------------ link callbacks
 
     @Override public void onConnected(String peerName) {
-        toast("متصل شد: " + peerName);
+        toast(S.f("connected", peerName));
         if (link != null) link.sendReliable(Protocol.HELLO);
         startGame(asHost);
     }
@@ -864,8 +954,8 @@ public class MainActivity extends Activity implements BtLink.Listener {
         if (line.startsWith("HELLO")) {
             String v = line.trim().substring(5).trim();
             if (!Protocol.VERSION.equals(v)) {
-                toast("نسخه بازی دو گوشی یکی نیست (" + v + " / " + Protocol.VERSION + ")");
-                leaveGame("نسخه هر دو گوشی باید یکی باشد");
+                toast(S.f("version_mismatch", v, Protocol.VERSION));
+                leaveGame(S.t("version_mismatch_stop"));
             }
             return;
         }

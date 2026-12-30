@@ -53,7 +53,7 @@ public class BtLink {
             } catch (IOException e) {
                 closeQuietly(serverSocket);
                 serverSocket = null;
-                if (running) notifyDisconnected("اتصال برقرار نشد: " + e.getMessage());
+                if (running) notifyDisconnected(S.f("bt_host_failed", e.getMessage()));
             }
         }, "bt-host").start();
     }
@@ -67,7 +67,7 @@ public class BtLink {
                 if (!running) { closeQuietly(s); return; }
                 attach(s);
             } catch (IOException e) {
-                if (running) notifyDisconnected("اتصال برقرار نشد. مطمئن شوید طرف مقابل در حالت میزبانی است.");
+                if (running) notifyDisconnected(S.t("bt_connect_failed"));
             }
         }, "bt-connect").start();
     }
@@ -82,14 +82,14 @@ public class BtLink {
         main.post(() -> { if (listener != null) listener.onConnected(name); });
 
         String line;
-        String reason = "ارتباط قطع شد";
+        String reason = S.t("bt_disconnected");
         try {
             while (running && (line = in.readLine()) != null) {
                 final String msg = line;
                 main.post(() -> { if (listener != null) listener.onLine(msg); });
             }
         } catch (IOException e) {
-            reason = "ارتباط قطع شد";
+            reason = S.t("bt_disconnected");
         }
         if (running) notifyDisconnected(reason);
         closeQuietly(s);
@@ -98,8 +98,8 @@ public class BtLink {
     }
 
     private static String safeName(BluetoothDevice d) {
-        try { return d.getName() == null ? "بازیکن" : d.getName(); }
-        catch (SecurityException e) { return "بازیکن"; }
+        try { return d.getName() == null ? S.t("player") : d.getName(); }
+        catch (SecurityException e) { return S.t("player"); }
     }
 
     private final Object sendLock = new Object();
@@ -122,7 +122,7 @@ public class BtLink {
             }
             return true;
         } catch (IOException e) {
-            notifyDisconnected("ارسال پیام ناموفق بود");
+            notifyDisconnected(S.t("bt_send_failed"));
             return false;
         } finally {
             sending = false;

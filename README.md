@@ -1,141 +1,169 @@
-# NEON DUEL 3.1 — بازی رقابتی دو نفره روی بلوتوث
+# Neon Duel 3.2 — two-player Bluetooth paddle game
 
-بازی پدال و توپ (سبک Pong نئونی) برای دو نفر روی دو گوشی اندروید، با اتصال مستقیم **Bluetooth Classic (RFCOMM)** — بدون اینترنت، بدون سرور، بدون حساب کاربری.
+A neon Pong-style duel for two phones over **Bluetooth Classic (RFCOMM)** — no internet, no server,
+no account. Android 8+ (minSdk 26), Java only, zero third-party libraries.
 
-- APK آماده: `build/NeonDuel-3.1.apk` (کپی روی دسکتاپ: `C:\Users\iman-pc\Desktop\NeonDuel-3.1.apk`)
-- پکیج: `com.hermes.duel` • نسخه ۳٫۱ (versionCode 5) • minSdk 26 (اندروید ۸+) • targetSdk 35
-- پروتکل: `ND3` — هر دو گوشی باید ۳٫۱ باشند (عدم تطابق نسخه در اتصال تشخیص داده می‌شود)
-- مخزن: `https://github.com/imanramy/NeonDuel` (عمومی) • ریلیزها: `https://github.com/imanramy/NeonDuel/releases`
-- آخرین APK همیشه در بخش Releases همین مخزن است؛ برنامه خودش آن را پیدا و نصب می‌کند.
+- Ready APK: `build/NeonDuel-3.2.apk` (desktop copy: `C:\Users\iman-pc\Desktop\NeonDuel-3.2.apk`)
+- Package: `com.hermes.duel` • version 3.2 (versionCode 6) • targetSdk 35
+- Protocol: `ND3` — both phones must run the same version (a mismatch is detected on connect)
+- Repo: https://github.com/imanramy/NeonDuel (public) • Releases: https://github.com/imanramy/NeonDuel/releases
 
-## نسخه ۳٫۱ — جزئیات و به‌روزرسانی
+---
 
-**نمایش نسخه:** پایین صفحه اول: «نسخه 3.1 • github.com/imanramy/NeonDuel».
+## English
 
-**بررسی به‌روزرسانی از گیت‌هاب (`UpdateChecker.java`)**
-- به‌صورت ناشناس `GET https://api.github.com/repos/imanramy/NeonDuel/releases/latest` (بدون کتابخانه، فقط `HttpURLConnection` + `org.json`).
-- مقایسه نسخه عددی: `Version.compare` («3.10» > «3.9»، «v3.1» == «3.1»، پسوند نادیده گرفته می‌شود).
-- اگر نسخه ریلیز بزرگ‌تر بود، دکمه سبز بالای منو: «نسخه X.Y موجود است — به‌روزرسانی».
-- بررسی هنگام باز شدن منو + دکمه «بررسی به‌روزرسانی» در تنظیمات (با پیام وضعیت).
-- اگر مخزن/شبکه در دسترس نباشد، ساکت رد می‌شود (بدون خطا، بدون دکمه).
+### What's new in 3.2
+- **Two languages, English and Persian** — English is the default on first launch; switch any time in
+  **Settings → Language**. The choice is saved; all screens, HUD text and messages follow it (RTL for
+  Persian).
+- **In-app updater with a progress bar** — when a newer GitHub release exists, a green banner appears on
+  the menu; tapping it opens an in-app update screen with a neon progress bar and percentage, then hands
+  the downloaded APK to the Android installer (the one system dialog Android requires).
+- **Version label** at the bottom of the first screen and a manual “Check for updates” in Settings.
 
-**دانلود و نصب داخل برنامه**
-- دانلود APK با نمایش درصد روی همان دکمه → ذخیره در `Android/data/com.hermes.duel/files/update.apk`.
-- تحویل به نصب‌کننده اندروید با `content://` از طریق `ApkProvider` (ContentProvider فقط‌خواندنی، غیرصادرشده) — چون `file://` از اندروید ۷ رد می‌شود.
-- اگر مجوز «نصب برنامه‌های ناشناس» نباشد: پیام + رفتن به تنظیمات؛ پس از برگشت (`onResume`) نصب خودکار ادامه پیدا می‌کند.
-- `INTERNET` و `REQUEST_INSTALL_PACKAGES` به مانیفست اضافه شد.
-- **امضای یکسان**: کلید `app/keystore/neonduel.keystore` (کلید دیباگ اندروید) در مخزن است و همه بیلدها (محلی و CI) با آن امضا می‌شوند تا به‌روزرسانی روی نسخه قبلی بدون «signature mismatch» نصب شود.
+### Install
+1. Copy the APK to both phones and install it (allow “install unknown apps”).
+2. On first launch grant the “Nearby devices” permission.
+3. To play, both phones need the same version (the app warns otherwise).
 
-**انتشار خودکار (git → GitHub Actions → Release)**
-- `.github/workflows/release.yml`: هر push به `main` → تست‌های JVM → `./gradlew assembleDebug` → اگر ریلیز `v<versionName>` نبود ساخته می‌شود، در غیر این صورت APK همان ریلیز با `--clobber` جایگزین می‌شود.
-- `.githooks/post-commit` (فعال با `git config core.hooksPath .githooks`): هر commit را خودکار push می‌کند. احراز هویت: اول `gh auth token` (اگر GitHub CLI نصب/لاگین باشد)، بعد فایل `.gh_token`، و اگر هیچ‌کدام نبود push را بی‌صدا رد می‌کند (commit هرگز بلاک نمی‌شود).
-- `tools/publish.py`: یک‌بار اجرا (با توکن در `.gh_token`) → ساخت مخزن در صورت نبود، push شاخه `main`، ساخت ریلیز `v3.1` و آپلود APK.
-- نتیجه: هر تغییر → commit → push خودکار → بیلد و ریلیز خودکار → دکمه به‌روزرسانی در برنامه.
-
-**جریان انتشار دستی (اگر توکن ندارید)**
-```bash
-# 1) توکن را در فایل بگذارید (در چت نفرستید):  .gh_token
-# 2) یک‌بار:
-python tools/publish.py
-# از این به بعد هر commit خودکار آپلود می‌شود (hook) و CI ریلیز را می‌سازد.
-```
-
-## نسخه ۳٫۰ — ایده‌های خلاقانه (حفظ‌شده)
-
-### ⚡ شارژ و اسمش (هسته مهارتی بازی)
-- انگشت را روی صفحه **ثابت** نگه دار (حدود ۰٫۹ ثانیه) تا نوار شارژ پر شود و طلایی/نارنجی شود.
-- حرکت دادن انگشت شارژ را نگه می‌دارد ولی زیاد نمی‌کند؛ برداشتن انگشت شارژ را خالی می‌کند.
-- ضربه با شارژ ≥ ۵۵٪ یک **اسمش** است: سرعت ×۱٫۲۲ (تا سقف ۱٫۱۲ برابر بیشینه)، اسپین ۳۶٪ بیشتر از سرعت پدال، زاویه کمی تندتر و توپ ۱٫۴ ثانیه **داغ** می‌شود (هاله و دنباله نارنجی).
-- **شارژ حریف را می‌بینی**: نوار شارژ هر دو پدال در میدان رسم می‌شود؛ وقتی حریف «آماده اسمش» است، نقطه نارنجی چشمک می‌زند → فشار روانی واقعی.
-- صدای «آماده» وقتی شارژ از آستانه رد می‌شود، صدای «بوم» برای اسمش، لرزش و ذرات.
-
-### 🔥 اوردرایو (تنش صعودی)
-- از **رالی ۸** به بعد: سپر دایره‌ای در مرکز میدان ظاهر می‌شود، شبکه و حاشیه زمین قرمز می‌شوند، خط اسکن قرمز می‌شود و رالی در HUD نارنجی می‌شود.
-- سپر مرکزی توپ را بازتاب می‌دهد (بازتاب نرمال واقعی، نه فقط معکوس‌کردن محور) → زوایای غیرمنتظره.
-- با تمام شدن امتیاز، اوردرایو خاموش می‌شود و رالی صفر می‌شود.
-
-### 🏆 سری بهترین از ۳
-- هر برد یک امتیاز سری است (نمایش «سری ۱ - ۰» در HUD). با ۲ برد، برنده سری مشخص می‌شود و در اورلی «برنده سری! 🏆» می‌آید.
-- سریِ تمام‌شده با بازی مجدد صفر می‌شود؛ سریِ نیمه‌کاره ادامه پیدا می‌کند.
-
-### 🎯 مچ‌پوینت
-- با رسیدن یک طرف به ۶ امتیاز: پیل قرمز «مچ‌پوینت» بالای صفحه + قاب قرمز تپنده دور میدان + صدای مخصوص.
-
-### ✨ حس و جلوه‌ها
-- پاپ‌آپ‌های شناور: «SMASH!»، «OVERDRIVE!»، «مچ‌پوینت!» (هر دو گوشی از خط وضعیت تشخیص می‌دهند، بدون پیام اضافه).
-- توپ داغ، دنباله نارنجی، هاله گرما، لرزش صفحه، پاپ‌آپ امتیاز، پالس شارژ.
-- صدای جدید: اسمش، اوردرایو، آماده‌باش شارژ، مچ‌پوینت.
-- AI سه‌سطحی حالا خودش شارژ می‌کند و در سطح سخت اسمش می‌زند؛ شارژ AI فقط وقتی توپ نزدیک می‌شود شروع می‌شود.
-
-## قابلیت‌های نسخه ۲٫۰ (حفظ‌شده)
-
-- ۴ پاورآپ: پدال پهن (سبز)، انجماد (زرد)، سپر دیواری (آبی، قابل دور زدن)، کندی توپ (بنفش).
-- تأخیر واقعی بلوتوث (`P,<ms>` اکو + RTT) و نمایش «تأخیر Nms» رنگی.
-- هندشیک نسخه، تنظیمات (صدا/لرزش/سختی/صفر کردن آمار)، آمار ماندگار، دکمه خروج در حاشیه پایین.
-
-## نصب
-
-1. فایل APK را به هر دو گوشی منتقل کنید.
-2. نصب کنید (اجازه «نصب از منابع ناشناس»).
-3. در اولین اجرا مجوز «دستگاه‌های نزدیک» را بدهید.
-
-## بازی
-
-| مرحله | گوشی اول (میزبان) | گوشی دوم (مهمان) |
+### Play
+| Step | Phone one (host) | Phone two (guest) |
 |---|---|---|
-| ۱ | بلوتوث روشن → «میزبانی بازی» | بلوتوث روشن → «پیوستن به بازی» |
-| ۲ | تا ۵ دقیقه قابل شناسایی می‌شود | «جستجوی دستگاه جدید» → نام گوشی میزبان |
-| ۳ | بازی خودکار شروع می‌شود | بازی خودکار شروع می‌شود |
+| 1 | Bluetooth on → **Host game** | Bluetooth on → **Join game** |
+| 2 | Stays discoverable for 5 minutes | **Scan for devices** → pick the host's name |
+| 3 | Match starts automatically | Match starts automatically |
 
-- پدال خود را با کشیدن انگشت حرکت دهید؛ برای شارژ، انگشت را ثابت نگه دارید و بعد ضربه بزنید.
-- هر کس زودتر ۷ امتیاز بگیرد آن بازی را برده؛ ۲ برد = برنده سری.
-- «تمرین با کامپیوتر»: تک‌نفره با ۳ سطح سختی.
+- Drag anywhere to move your paddle (host: cyan, bottom; guest: magenta, its own bottom in a mirrored view).
+- First to **7 points** wins the match; best-of-3 wins the **series**; tap to play again.
+- **Charge & smash**: hold your finger still until the charge bar turns gold, then hit — the return is
+  faster and spinnier, and the ball goes “hot”. You can see the opponent's charge bar too.
+- **Overdrive**: from an 8-hit rally a centre bumper appears, the court turns red and the ball heats up.
+- **Power-ups** (collect with the ball, they activate for whoever hit last): green = wider paddle (7s),
+  yellow = opponent frozen (3.5s), blue = 6s wall shield in front of your goal (go around it),
+  purple = ball slowed to 55% (4.5s).
+- **Match point** banner at 6 points, live Bluetooth latency readout, **Practice vs AI** with three
+  difficulty levels, in-game exit button in the bottom margin.
 
-## معماری
-
+### Architecture
 ```
 app/src/main/java/com/hermes/duel/
-  GameEngine.java   منطق خالص (بدون API اندروید): فیزیک، شارژ/اسمش، اوردرایو، سری
-  Protocol.java     پروتکل خطی ND3 (۳۴ توکن): وضعیت ۳۰Hz، ورودی+شارژ، ping
-  BtLink.java       سوکت RFCOMM، thread خواندن، callback روی main
-  GameView.java     Canvas: رندر، لمس، شارژ، پاپ‌آپ، HUD، AI سه‌سطحی
-  Sfx.java          WAV سینوسی در کش + SoundPool (۱۱ افکت)
-  MainActivity.java صفحه‌ها، مجوزها، اتصال، تنظیمات، آمار، هندشیک، ping
-tools/EngineTest.java     ۹۲ بررسی JVM موتور و پروتکل
-tools/measure_paddle.py   سنجش پیکسلی موقعیت پدال از اسکرین‌شات
-tools/autoplay.py         ربات لمسی برای تست روی دستگاه (اسکرین‌شات → حرکت انگشت)
+  GameEngine.java      pure game logic (no Android imports) → JVM-testable
+  Protocol.java        ND3 line protocol: 30 Hz state, input+charge, ping
+  Version.java         dotted version compare (used by the update checker)
+  S.java               all UI strings in English + Persian
+  BtLink.java          RFCOMM socket, reader thread, main-thread callbacks
+  GameView.java        Canvas renderer, touch, charge, HUD, 3-level AI
+  NeonProgressView.java neon progress bar for the update screen
+  UpdateChecker.java   GitHub releases API + APK download
+  ApkProvider.java     read-only ContentProvider that hands the APK to the installer
+  Sfx.java             procedural WAV sound effects (SoundPool)
+  MainActivity.java    screens, permissions, discovery, settings, stats, updates
+tools/EngineTest.java  110 JVM checks (engine, protocol, versions, strings)
+tools/measure_paddle.py  pixel measurement of paddle position from a screenshot
+tools/autoplay.py       touch bot for on-device testing
+tools/publish.py        one-shot repo creation + push + release (token in .gh_token)
+```
+
+### Protocol ND3
+- Host → guest: `S,bx,by,vx,vy,ph,pg,sh,sg,wideH,wideG,freezeH,freezeG,alive,serveTimer,winner,pwType,pwX,pwY,lastHitter,wallH,wallG,wallHx,wallGx,slow,rally,maxRally,goalFlash,goalFlashSide,chargeH,chargeG,hot,seriesH,seriesG` (34 tokens, ~110 bytes).
+- Guest → host: `I,<x>,<charge>`, `R` (rematch), `P,<ms>` (ping RTT). Handshake: `HELLO ND3`.
+- Paddle ownership: the host owns `ph/targetH`, the guest owns `pg/targetG`; the state line never
+  overwrites the guest's own target, and guest input never touches the host paddle.
+
+### Build & test
+```bash
+./gradlew assembleDebug                 # → app/build/outputs/apk/debug/app-debug.apk
+javac -encoding UTF-8 -d build/test app/src/main/java/com/hermes/duel/{GameEngine,Protocol,Version,S}.java tools/EngineTest.java
+java -cp build/test com.hermes.duel.EngineTest
+```
+
+### Automatic publishing
+- `.github/workflows/release.yml`: every push to `main` runs the JVM tests, builds the APK and
+  creates/updates the GitHub release `v<versionName>` with the APK asset (that asset is what the in-app
+  updater downloads).
+- `.githooks/post-commit` (`git config core.hooksPath .githooks`) pushes every commit automatically;
+  auth comes from `gh auth token`, then `.gh_token`.
+- Bump `versionName`/`versionCode` in `app/build.gradle` for a new release; all builds (local and CI)
+  sign with the committed `app/keystore/neonduel.keystore` so updates install over the previous version.
+
+### Test status (3.2)
+- ✅ 110 JVM checks (engine, protocol round-trip, charge/smash, overdrive, series, string table).
+- ✅ Emulator (API 36): English default, Persian switch, in-app update screen progress bar, installer handoff.
+- ⚠️ Real Bluetooth pairing still needs two physical phones (the emulator has no working BT adapter).
+
+---
+
+## فارسی
+
+بازی پدال و توپ (سبک Pong نئونی) برای دو نفر روی دو گوشی اندروید، با اتصال مستقیم **Bluetooth Classic (RFCOMM)** — بدون اینترنت، بدون سرور، بدون حساب کاربری. اندروید ۸ به بالا، فقط Java، بدون هیچ کتابخانه خارجی.
+
+- APK آماده: `build/NeonDuel-3.2.apk` (کپی روی دسکتاپ: `C:\Users\iman-pc\Desktop\NeonDuel-3.2.apk`)
+- پکیج: `com.hermes.duel` • نسخه ۳٫۲ (versionCode 6) • targetSdk 35
+- پروتکل: `ND3` — هر دو گوشی باید هم‌نسخه باشند (عدم تطابق در اتصال تشخیص داده می‌شود)
+- مخزن: https://github.com/imanramy/NeonDuel (عمومی) • ریلیزها: https://github.com/imanramy/NeonDuel/releases
+
+### تازه‌های نسخه ۳٫۲
+- **دو زبانه: انگلیسی و فارسی** — زبان اولیه انگلیسی است؛ از **تنظیمات ← زبان** هر زمان قابل تغییر است و ذخیره می‌شود. همه صفحه‌ها، نوشته‌های HUD و پیام‌ها از آن پیروی می‌کنند (فارسی راست‌به‌چپ).
+- **به‌روزرسانی داخل برنامه با نوار درصد** — وقتی ریلیز جدیدی در گیت‌هاب باشد، بنر سبز بالای منو ظاهر می‌شود؛ با زدن آن یک صفحه به‌روزرسانی داخل خود برنامه با نوار نئونی و درصد باز می‌شود و پس از دانلود، APK به نصب‌کننده اندروید تحویل داده می‌شود (تنها دیالوگ سیستمی که اندروید الزام می‌کند).
+- **نمایش نسخه** در پایین صفحه اول و گزینه «بررسی به‌روزرسانی» در تنظیمات.
+
+### نصب
+1. APK را روی هر دو گوشی نصب کنید (اجازه «نصب از منابع ناشناس»).
+2. در اولین اجرا مجوز «دستگاه‌های نزدیک» را بدهید.
+3. برای بازی، نسخه هر دو گوشی باید یکی باشد (برنامه هشدار می‌دهد).
+
+### بازی
+| مرحله | گوشی اول (میزبان) | گوشی دوم (مهمان) |
+|---|---|---|
+| ۱ | بلوتوث روشن → **میزبانی بازی** | بلوتوث روشن → **پیوستن به بازی** |
+| ۲ | تا ۵ دقیقه قابل شناسایی می‌ماند | **جستجوی دستگاه جدید** → نام گوشی میزبان |
+| ۳ | بازی خودکار شروع می‌شود | بازی خودکار شروع می‌شود |
+
+- پدال خود را با کشیدن انگشت حرکت دهید (میزبان: آبی پایین؛ مهمان: صورتی، در نمای قرینه پایینِ خودش).
+- هر کس زودتر **۷ امتیاز** بگیرد بازی را می‌برد؛ **سری** بهترین از ۳ است؛ با یک ضربه بازی مجدد.
+- **شارژ و اسمش**: انگشت را ثابت نگه دار تا نوار شارژ طلایی شود، بعد ضربه بزن — برگشت سریع‌تر و چرخش‌دارتر می‌شود و توپ «داغ» می‌شود. شارژ حریف را هم می‌بینی.
+- **اوردرایو**: از رالی ۸ به بعد سپر مرکزی وارد میدان می‌شود، زمین قرمز می‌شود و توپ داغ‌تر.
+- **پاورآپ‌ها** (با توپ بگیر، به آخرین ضربه‌زننده می‌رسد): سبز = پدال پهن (۷ث)، زرد = انجماد پدال حریف (۳٫۵ث)، آبی = سپر دیواری ۶ث جلوی دروازه (قابل دور زدن)، بنفش = کندی توپ ×۰٫۵۵ (۴٫۵ث).
+- **مچ‌پوینت** در ۶ امتیاز، نمایش تأخیر واقعی بلوتوث، **تمرین با کامپیوتر** در سه سطح سختی، دکمه خروج در حاشیه پایین.
+
+### معماری
+```
+app/src/main/java/com/hermes/duel/
+  GameEngine.java       منطق خالص بازی (بدون API اندروید) → تست JVM
+  Protocol.java         پروتکل ND3: وضعیت ۳۰Hz، ورودی+شارژ، ping
+  Version.java          مقایسه نسخه («3.10» > «3.9»)
+  S.java                همه رشته‌های رابط در انگلیسی و فارسی
+  BtLink.java           سوکت RFCOMM، thread خواندن، callback روی main
+  GameView.java         رندر Canvas، لمس، شارژ، HUD، AI سه‌سطحی
+  NeonProgressView.java نوار نئونی درصد برای صفحه به‌روزرسانی
+  UpdateChecker.java    API ریلیزهای گیت‌هاب + دانلود APK
+  ApkProvider.java      ContentProvider فقط‌خواندنی برای تحویل APK به نصب‌کننده
+  Sfx.java              افکت‌های صوتی WAV تولیدشده (SoundPool)
+  MainActivity.java     صفحه‌ها، مجوزها، کشف دستگاه، تنظیمات، آمار، به‌روزرسانی
+tools/EngineTest.java   ۱۱۰ بررسی JVM (موتور، پروتکل، نسخه، رشته‌ها)
+tools/measure_paddle.py  سنجش پیکسلی موقعیت پدال از اسکرین‌شات
+tools/autoplay.py        ربات لمسی برای تست روی دستگاه
+tools/publish.py         ساخت مخزن + push + ریلیز (توکن در .gh_token)
 ```
 
 ### پروتکل ND3
+- میزبان → مهمان: `S,bx,by,vx,vy,ph,pg,sh,sg,wideH,wideG,freezeH,freezeG,alive,serveTimer,winner,pwType,pwX,pwY,lastHitter,wallH,wallG,wallHx,wallGx,slow,rally,maxRally,goalFlash,goalFlashSide,chargeH,chargeG,hot,seriesH,seriesG` (۳۴ توکن، ~۱۱۰ بایت).
+- مهمان → میزبان: `I,<x>,<charge>`، `R` (بازی مجدد)، `P,<ms>` (ping). هندشیک: `HELLO ND3`.
+- مالکیت پدال: میزبان مالک `ph/targetH`، مهمان مالک `pg/targetG`؛ خط وضعیت هرگز هدف پدال خودِ مهمان را بازنویسی نمی‌کند و ورودی مهمان هرگز پدال میزبان را تغییر نمی‌دهد.
 
-- میزبان → مهمان: `S,bx,by,vx,vy,ph,pg,sh,sg,wideH,wideG,freezeH,freezeG,alive,serveTimer,winner,pwType,pwX,pwY,lastHitter,wallH,wallG,wallHx,wallGx,slow,rally,maxRally,goalFlash,goalFlashSide,chargeH,chargeG,hot,seriesH,seriesG` (۳۴ توکن، ~۱۱۰ بایت)
-- مهمان → میزبان: `I,<x>,<charge>` (شارژ به‌صورت دهم)، `R`، `P,<ms>`
-- هندشیک: `HELLO ND3`
-- شارژ پدال مهمان روی میزبان از خط ورودی می‌آید؛ شارژ پدال میزبان محلی است.
-- اوردرایو و مچ‌پوینت از خودِ وضعیت مشتق می‌شوند (`rally ≥ 8`، `max(sh,sg) == 6`) → نیازی به پیام جدید نبود.
-
-## ساخت مجدد
-
+### ساخت و تست
 ```bash
-export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
-export ANDROID_HOME="C:/Users/iman-pc/AppData/Local/Android/Sdk"
-GRADLE="$HOME/.gradle/wrapper/dists/gradle-8.13-all/54h0s9kvb6g2sinako7ub77ku/gradle-8.13/bin/gradle"
-"$GRADLE" --offline -q assembleDebug
+./gradlew assembleDebug                 # → app/build/outputs/apk/debug/app-debug.apk
+javac -encoding UTF-8 -d build/test app/src/main/java/com/hermes/duel/{GameEngine,Protocol,Version,S}.java tools/EngineTest.java
+java -cp build/test com.hermes.duel.EngineTest
 ```
 
-تست موتور (بدون گوشی):
+### انتشار خودکار
+- `.github/workflows/release.yml`: هر push به `main` → تست‌های JVM → ساخت APK → ساخت/به‌روزرسانی ریلیز `v<versionName>` با asset همان APK (همان فایلی که به‌روزرسان داخل برنامه دانلود می‌کند).
+- `.githooks/post-commit` (فعال با `git config core.hooksPath .githooks`): هر commit را خودکار push می‌کند؛ احراز هویت از `gh auth token` و سپس `.gh_token`.
+- برای ریلیز جدید `versionName`/`versionCode` را در `app/build.gradle` بالا ببرید؛ همه بیلدها (محلی و CI) با کلید `app/keystore/neonduel.keystore` امضا می‌شوند تا به‌روزرسانی روی نسخه قبلی نصب شود.
 
-```bash
-"$JAVA_HOME/bin/javac" -encoding UTF-8 -d build/test \
-  app/src/main/java/com/hermes/duel/GameEngine.java \
-  app/src/main/java/com/hermes/duel/Protocol.java tools/EngineTest.java
-"$JAVA_HOME/bin/java" -cp build/test com.hermes.duel.EngineTest
-```
-
-## وضعیت تست (نسخه ۳٫۰)
-
-- ✅ **۹۲ بررسی JVM**، پایدار در ۸ اجرای پیاپی: شارژ/اسمش (هر دو پدال، آستانه، مصرف شارژ، سقف سرعت، سرد شدن توپ)، اوردرایو (تریگر رالی ۸، بازتاب سپر مرکزی، عدم نفوذ توپ داخل سپر، ریست با پایان امتیاز)، سری (انتقال بین بازی‌ها، تصمیم سری، ریست سری تمام‌شده، برد مهمان)، مچ‌پوینت، همه پاورآپ‌ها، round-trip کامل ۳۴ فیلد، سازگاری خط ورودی قدیمی `I,x`، `twoPhoneSync`.
-- ✅ امولاتور API 36: منو، تنظیمات، بازی تمرینی، **نوار شارژ طلایی با نگه‌داشتن انگشت (motionevent DOWN)**, **پاپ‌آپ SMASH! + توپ داغ نارنجی**، **OVERDRIVE با سپر مرکزی و شبکه قرمز**، **پیل مچ‌پوینت + قاب قرمز**، سری در HUD، اورلی نتیجه — بدون کرش.
-- ✅ نسخه نصب‌شده: `versionName=3.0 versionCode=4` (تأیید با `dumpsys package`).
-- ⚠️ اتصال واقعی بلوتوث بین دو گوشی روی امولاتور قابل تست نبود؛ مسیر RFCOMM/هندشیک/ping باید روی دو گوشی واقعی تأیید شود.
-- ℹ️ `tools/autoplay.py` (ردیابی توپ با اسکرین‌شات) روی امولاتور خیلی کند بود (~۱٫۵ ثانیه برای هر فریم) و نتوانست توپ را بگیرد؛ برای تأیید بصری شارژ/اسمش از همان روش TEMP-VISUAL-CHECK استفاده شد.
+### وضعیت تست (۳٫۲)
+- ✅ ۱۱۰ بررسی JVM (موتور، round-trip پروتکل، شارژ/اسمش، اوردرایو، سری، جدول رشته‌ها).
+- ✅ امولاتور (API 36): انگلیسی پیش‌فرض، تغییر به فارسی، صفحه به‌روزرسانی با نوار درصد، تحویل به نصب‌کننده.
+- ⚠️ اتصال واقعی بلوتوث بین دو گوشی هنوز به دو گوشی فیزیکی نیاز دارد (امولاتور آداپتور بلوتوث ندارد).

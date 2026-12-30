@@ -10,8 +10,8 @@ android {
         applicationId 'com.hermes.duel'
         minSdk 26
         targetSdk 35
-        versionCode 5
-        versionName '3.1'
+        versionCode 6
+        versionName '3.2'
     }
 
     // A fixed signing key checked into the repo so local builds, CI builds and the APK published in

@@ -118,11 +118,14 @@ public final class UpdateChecker {
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(20000);
                 c.setRequestProperty("User-Agent", "NeonDuel-Android");
+                // Android's HttpURLConnection adds "Accept-Encoding: gzip" on its own and then drops
+                // Content-Length, which broke the percentage readout. Ask for identity to keep it.
+                c.setRequestProperty("Accept-Encoding", "identity");
                 c.setInstanceFollowRedirects(true);
                 int code = c.getResponseCode();
                 if (code / 100 != 2) throw new IOException("HTTP " + code);
 
-                int total = c.getContentLength();
+                int total = c.getContentLengthLong() > 0 ? (int) c.getContentLengthLong() : c.getContentLength();
                 int lastPct = -1;
                 try (InputStream in = c.getInputStream(); FileOutputStream fo = new FileOutputStream(out)) {
                     byte[] buf = new byte[8192];
