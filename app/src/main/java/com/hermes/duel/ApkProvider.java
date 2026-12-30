@@ -11,8 +11,8 @@ import java.io.FileNotFoundException;
 
 /**
  * Serves the downloaded update APK to the system installer with a content:// URI
- * (file:// URIs are rejected since Android 7). Read-only, not exported, only the
- * app's own external files dir.
+ * (file:// URIs are rejected since Android 7). Read-only, not exported, and limited to the app's
+ * private internal updates/ directory (U4).
  */
 public class ApkProvider extends ContentProvider {
 
@@ -31,13 +31,13 @@ public class ApkProvider extends ContentProvider {
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         String name = uri.getLastPathSegment();
-        if (name == null || name.contains("..") || name.contains("/")) {
+        if (name == null || name.contains("..") || name.contains("/") || name.contains("\\")) {
             throw new FileNotFoundException("bad name");
         }
-        File dir = getContext() == null ? null : getContext().getExternalFilesDir(null);
-        if (dir == null) throw new FileNotFoundException("no dir");
+        if (getContext() == null) throw new FileNotFoundException("no context");
+        File dir = UpdateManager.updatesDir(getContext());
         File f = new File(dir, name);
-        if (!f.exists()) throw new FileNotFoundException(name);
+        if (!f.exists() || !f.isFile()) throw new FileNotFoundException(name);
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
     }
 
