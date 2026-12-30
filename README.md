@@ -28,7 +28,7 @@
 
 **انتشار خودکار (git → GitHub Actions → Release)**
 - `.github/workflows/release.yml`: هر push به `main` → تست‌های JVM → `./gradlew assembleDebug` → اگر ریلیز `v<versionName>` نبود ساخته می‌شود، در غیر این صورت APK همان ریلیز با `--clobber` جایگزین می‌شود.
-- `.githooks/post-commit` (فعال با `git config core.hooksPath .githooks`): هر commit را خودکار push می‌کند.
+- `.githooks/post-commit` (فعال با `git config core.hooksPath .githooks`): هر commit را خودکار push می‌کند. احراز هویت: اول `gh auth token` (اگر GitHub CLI نصب/لاگین باشد)، بعد فایل `.gh_token`، و اگر هیچ‌کدام نبود push را بی‌صدا رد می‌کند (commit هرگز بلاک نمی‌شود).
 - `tools/publish.py`: یک‌بار اجرا (با توکن در `.gh_token`) → ساخت مخزن در صورت نبود، push شاخه `main`، ساخت ریلیز `v3.1` و آپلود APK.
 - نتیجه: هر تغییر → commit → push خودکار → بیلد و ریلیز خودکار → دکمه به‌روزرسانی در برنامه.
 
