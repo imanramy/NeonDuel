@@ -31,6 +31,7 @@ jobs:
             app/src/main/java/com/hermes/duel/GameEngine.java \
             app/src/main/java/com/hermes/duel/Protocol.java \
             app/src/main/java/com/hermes/duel/Version.java \
+            app/src/main/java/com/hermes/duel/S.java \
             tools/EngineTest.java
           java -cp build/test com.hermes.duel.EngineTest
 

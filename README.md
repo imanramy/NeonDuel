@@ -7,6 +7,7 @@ no account. Android 8+ (minSdk 26), Java only, zero third-party libraries.
 - Package: `com.hermes.duel` • version 3.2 (versionCode 6) • targetSdk 35
 - Protocol: `ND3` — both phones must run the same version (a mismatch is detected on connect)
 - Repo: https://github.com/imanramy/NeonDuel (public) • Releases: https://github.com/imanramy/NeonDuel/releases
+- License: Apache License 2.0 (see `LICENSE`)
 
 ---
 
@@ -101,6 +102,7 @@ java -cp build/test com.hermes.duel.EngineTest
 - پکیج: `com.hermes.duel` • نسخه ۳٫۲ (versionCode 6) • targetSdk 35
 - پروتکل: `ND3` — هر دو گوشی باید هم‌نسخه باشند (عدم تطابق در اتصال تشخیص داده می‌شود)
 - مخزن: https://github.com/imanramy/NeonDuel (عمومی) • ریلیزها: https://github.com/imanramy/NeonDuel/releases
+- مجوز: Apache License 2.0 (فایل `LICENSE`)
 
 ### تازه‌های نسخه ۳٫۲
 - **دو زبانه: انگلیسی و فارسی** — زبان اولیه انگلیسی است؛ از **تنظیمات ← زبان** هر زمان قابل تغییر است و ذخیره می‌شود. همه صفحه‌ها، نوشته‌های HUD و پیام‌ها از آن پیروی می‌کنند (فارسی راست‌به‌چپ).
