@@ -1,3 +1,50 @@
+# Neon Duel 3.3.1
+
+## English
+
+### Fixes & hardening
+- All link-queue notifications now happen inside the monitor; `close()` and peer disconnect are
+  covered by JVM tests (queues cleared, stale-generation callbacks/lines ignored, `onDisconnected`
+  fires exactly once).
+- Guest win/lose sound fixed: the winner is sent inside the reliable event line, so the guest no
+  longer hears the lose sound when the win event arrives before the state packet.
+- Guest smash epoch and local charge reset to zero when a new match starts.
+- Opening the exit-confirmation dialog pauses the game and tells the opponent to pause too; closing
+  the dialog resumes with the 3-2-1 countdown.
+- Protocol is now **ND5**; 3.3 and 3.3.1 are not compatible — both phones must run 3.3.1.
+
+### Upgrading from 3.2 (uninstall and reinstall)
+3.2 and older were signed with the old, publicly committed key. 3.3+ uses a new private key, so
+Android refuses to install 3.3.1 over 3.2:
+1. Uninstall **Neon Duel** on both phones.
+2. Install the 3.3.1 APK from this release on both phones.
+3. Allow "install unknown apps" and grant "Nearby devices" again.
+Uninstalling clears local stats and settings. From 3.3 onward the in-app updater works normally.
+
+---
+
+## فارسی
+
+### رفع‌ها و مستحکم‌سازی
+- همهٔ notifyAllهای صف اتصال داخل مانیتور هستند؛ `close()` و قطع اتصال با تست JVM پوشش داده شد
+  (پاک‌شدن صف‌ها، نادیده‌گرفتن نسل قدیمی، اجرای دقیقاً یک‌بار `onDisconnected`).
+- رفع صدای برد/باخت مهمان: برنده داخل خط رویداد مطمئن فرستاده می‌شود و به ترتیب رسیدن بستهٔ وضعیت
+  وابسته نیست.
+- epoch اسمش و شارژ محلی مهمان با شروع مسابقهٔ جدید صفر می‌شود.
+- باز شدن پنجرهٔ تأیید خروج بازی را متوقف می‌کند و به حریف هم خبر می‌دهد؛ بستن پنجره با شمارش
+  ۳-۲-۱ ادامه می‌یابد.
+- پروتکل اکنون **ND5** است؛ نسخهٔ ۳٫۳ و ۳٫۳٫۱ با هم بازی نمی‌کنند — هر دو گوشی باید ۳٫۳٫۱ باشند.
+
+### ارتقا از ۳٫۲ (حذف و نصب دوباره)
+نسخهٔ ۳٫۲ و قبل‌تر با کلید قدیمیِ منتشرشده امضا شده بودند و از ۳٫۳ کلید خصوصی جدید به کار رفته
+است؛ بنابراین اندروید نصب ۳٫۳٫۱ روی ۳٫۲ را رد می‌کند:
+۱. روی هر دو گوشی برنامهٔ **Neon Duel** را حذف کنید.
+۲. APK نسخهٔ ۳٫۳٫۱ را از همین ریلیز روی هر دو گوشی نصب کنید.
+۳. دوباره «نصب برنامه‌های ناشناس» را اجازه دهید و مجوز «دستگاه‌های نزدیک» را بدهید.
+با حذف برنامه، آمار و تنظیمات محلی پاک می‌شود. از ۳٫۳ به بعد به‌روزرسانی داخل برنامه عادی کار می‌کند.
+
+---
+
 # Neon Duel 3.3
 
 ## English

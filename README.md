@@ -1,17 +1,28 @@
-# Neon Duel 3.3 — two-player Bluetooth paddle game
+# Neon Duel 3.3.1 — two-player Bluetooth paddle game
 
 A neon Pong-style duel for two phones over **Bluetooth Classic (RFCOMM)** — no internet, no server,
 no account. Android 8+ (minSdk 26), Java only, zero third-party libraries.
 
-- Ready APK: `build/NeonDuel-3.3.apk`
-- Package: `com.hermes.duel` • version 3.3 (versionCode 7) • targetSdk 35
-- Protocol: `ND4` — both phones must run the same version (a mismatch is detected on connect)
+- Ready APK: `build/NeonDuel-3.3.1.apk`
+- Package: `com.hermes.duel` • version 3.3.1 (versionCode 8) • targetSdk 35
+- Protocol: `ND5` — both phones must run the same version (a mismatch is detected on connect)
 - Repo: https://github.com/imanramy/NeonDuel (public) • Releases: https://github.com/imanramy/NeonDuel/releases
 - License: Apache License 2.0 (see `LICENSE`)
 
 ---
 
 ## English
+
+### What's new in 3.3.1
+- **Link lifecycle hardened:** every queue notification in the link state happens inside its
+  monitor; `close()` and peer disconnect are covered by JVM tests (queues cleared, stale-generation
+  callbacks and queued lines ignored, `onDisconnected` fires exactly once).
+- **Guest win/lose sound fixed:** the winner travels in the reliable event line (`V`), so the guest
+  no longer plays the lose sound when the win event arrives before the state packet.
+- **Clean slate on rematch:** the guest's smash epoch and charge reset to zero on a new match.
+- **Exit dialog pauses the match:** opening the exit confirmation freezes the game and tells the
+  opponent to pause too; dismissing it resumes with the 3-2-1 countdown.
+- **Protocol ND5** — 3.3 and 3.3.1 are not compatible; both phones must run 3.3.1.
 
 ### What's new in 3.3
 - **Security & signing:** the signing keystore is no longer in the repository. Release builds take
@@ -24,7 +35,7 @@ no account. Android 8+ (minSdk 26), Java only, zero third-party libraries.
   `versionCode`. Downloads go to private internal storage, cancel really stops the transfer and
   deletes the partial file, and an update that finishes in the background waits for the app to
   come back before opening the installer.
-- **ND4 protocol:** guest hears/sees every event (hit, wall, shield, bumper, power-up, goal, win,
+- **ND5 protocol:** guest hears/sees every event (hit, wall, shield, bumper, power-up, goal, win,
   smash) exactly once via a reliable event line; guest charge is cleared by an explicit smash
   sequence and stale input cannot re-arm it; guest view is interpolated and reflects off the
   side walls; two-way heartbeat pauses both phones when one app goes to the background and resumes
@@ -42,6 +53,12 @@ no account. Android 8+ (minSdk 26), Java only, zero third-party libraries.
 3. To play, both phones need the same version (the app warns otherwise).
 4. In-app updates need internet access to github.com; a release without a checksum is never
    installed automatically — the release page opens instead.
+
+### Upgrading from 3.2 (uninstall first)
+3.2 and older were signed with the old, published signing key. 3.3+ uses a new private key, so
+Android refuses to install 3.3.1 over 3.2. **Uninstall Neon Duel on both phones first, then install
+3.3.1** (uninstalling clears local stats and settings). From 3.3 onward the in-app updater works
+normally.
 
 ### Play
 | Step | Phone one (host) | Phone two (guest) |
@@ -65,7 +82,7 @@ no account. Android 8+ (minSdk 26), Java only, zero third-party libraries.
 ```
 app/src/main/java/com/hermes/duel/
   GameEngine.java      pure game logic (no Android imports) → JVM-testable
-  Protocol.java        ND4 line protocol: 30 Hz state, events, input+charge+epoch, ping/echo
+  Protocol.java        ND5 line protocol: 30 Hz state, events, input+charge+epoch, ping/echo
   Version.java         dotted version compare (used by the update checker)
   UpdatePolicy.java    pure update rules: mandatory sha256 digest, versionCode must increase
   RoundStats.java      pure win/loss bookkeeping (duel and practice buckets)
@@ -85,7 +102,7 @@ tools/measure_paddle.py  pixel measurement of paddle position from a screenshot
 tools/autoplay.py       touch bot for on-device testing (finds adb via $ADB/$ANDROID_HOME/PATH)
 ```
 
-### Protocol ND4
+### Protocol ND5
 - Host → guest state (latest-only, ~30 Hz):
   `S,bx,by,vx,vy,ph,pg,sh,sg,wideH,wideG,freezeH,freezeG,alive,serveTimer,winner,pwType,pwX,pwY,lastHitter,wallH,wallG,wallHx,wallGx,slow,rally,maxRally,goalFlash,goalFlashSide,chargeH,chargeG,hot,seriesH,seriesG,tick,matchSeq,guestSmashSeq`
   (37 tokens; stale `tick`, out-of-range values and duplicate/old lines are rejected).
@@ -93,7 +110,7 @@ tools/autoplay.py       touch bot for on-device testing (finds adb via $ADB/$AND
   (`evMask` bits: wall=1, paddle=2, score=4, power=8, win=16, shield=32, smash=64, bumper=128, overdrive=256).
 - Guest → host input (latest-only): `I,<x>,<charge>,<smashEpoch>` — input with an epoch older than
   the host's `guestSmashSeq` cannot re-arm the charge.
-- Handshake `HELLO ND4`; rematch `R` (host accepts only when a match has ended); pause `PAUSE`/`RESUME`;
+- Handshake `HELLO ND5`; rematch `R` (host accepts only when a match has ended); pause `PAUSE`/`RESUME`;
   heartbeat `P,<elapsedRealtime>` answered with `E,<elapsedRealtime>`.
 - Paddle ownership: the host owns `ph/targetH`, the guest owns `pg/targetG`; the state line never
   overwrites the guest's own target or its locally simulated charge.
@@ -102,7 +119,7 @@ tools/autoplay.py       touch bot for on-device testing (finds adb via $ADB/$AND
 ```bash
 ./gradlew assembleDebug                 # -> app/build/outputs/apk/debug/app-debug.apk
 javac -encoding UTF-8 -d build/test \
-  app/src/main/java/com/hermes/duel/{GameEngine,Protocol,Version,S,AiController,UpdatePolicy,RoundStats}.java \
+  app/src/main/java/com/hermes/duel/{GameEngine,Protocol,Version,S,AiController,LinkState,UpdatePolicy,RoundStats}.java \
   tools/EngineTest.java
 java -cp build/test com.hermes.duel.EngineTest
 ./gradlew lintDebug                     # Android lint (abortOnError is on)
@@ -131,11 +148,22 @@ java -cp build/test com.hermes.duel.EngineTest
 
 بازی پدال و توپ (سبک Pong نئونی) برای دو نفر روی دو گوشی اندروید، با اتصال مستقیم **Bluetooth Classic (RFCOMM)** — بدون اینترنت، بدون سرور، بدون حساب کاربری. اندروید ۸ به بالا، فقط Java، بدون هیچ کتابخانه خارجی.
 
-- APK آماده: `build/NeonDuel-3.3.apk`
-- پکیج: `com.hermes.duel` • نسخه ۳٫۳ (versionCode 7) • targetSdk 35
-- پروتکل: `ND4` — هر دو گوشی باید هم‌نسخه باشند (عدم تطابق در اتصال تشخیص داده می‌شود)
+- APK آماده: `build/NeonDuel-3.3.1.apk`
+- پکیج: `com.hermes.duel` • نسخه ۳٫۳٫۱ (versionCode 8) • targetSdk 35
+- پروتکل: `ND5` — هر دو گوشی باید هم‌نسخه باشند (عدم تطابق در اتصال تشخیص داده می‌شود)
 - مخزن: https://github.com/imanramy/NeonDuel (عمومی) • ریلیزها: https://github.com/imanramy/NeonDuel/releases
 - مجوز: Apache License 2.0 (فایل `LICENSE`)
+
+### تازه‌های نسخه ۳٫۳٫۱
+- **چرخهٔ اتصال مستحکم‌تر:** همهٔ notifyAllهای صف در LinkState داخل مانیتور هستند؛ `close()` و قطع
+  اتصال با تست JVM پوشش داده شد (پاک‌شدن صف‌ها، نادیده‌گرفتن callback/خط‌های نسل قدیمی، یک‌بار اجرا
+  شدن `onDisconnected`).
+- **رفع صدای برد/باخت مهمان:** برنده داخل خط رویداد مطمئن (`V`) فرستاده می‌شود تا اگر رویداد برد
+  قبل از بسته وضعیت برسد، مهمان اشتباه صدای باخت نشنود.
+- **شروع تمیز در بازی مجدد:** epoch اسمش و شارژ مهمان در مسابقهٔ جدید صفر می‌شود.
+- **توقف هنگام پنجرهٔ خروج:** باز شدن پنجرهٔ تأیید خروج بازی را متوقف می‌کند و به حریف هم خبر
+  می‌دهد؛ بستن آن با شمارش ۳-۲-۱ ادامه می‌یابد.
+- **پروتکل ND5** — نسخهٔ ۳٫۳ و ۳٫۳٫۱ با هم سازگار نیستند؛ هر دو گوشی باید ۳٫۳٫۱ باشند.
 
 ### تازه‌های نسخه ۳٫۳
 - **امنیت و امضا:** کلید امضا دیگر در مخزن نیست. بیلد ریلیز مقادیر `NEONDUEL_KEYSTORE`،
@@ -146,7 +174,7 @@ java -cp build/test com.hermes.duel.EngineTest
   می‌کند، امضای APK دانلودشده را با برنامه نصب‌شده می‌سنجد و فقط `versionCode` بزرگ‌تر را
   می‌پذیرد. دانلود در حافظه خصوصی برنامه انجام می‌شود، لغو واقعاً انتقال را قطع و فایل ناقص را پاک
   می‌کند، و اگر دانلود در پس‌زمینه تمام شود نصب تا بازگشت به برنامه صبر می‌کند.
-- **پروتکل ND4:** مهمان هر رویداد (ضربه، دیوار، سپر، bumper، پاورآپ، گل، برد، اسمش) را دقیقاً یک
+- **پروتکل ND5:** مهمان هر رویداد (ضربه، دیوار، سپر، bumper، پاورآپ، گل، برد، اسمش) را دقیقاً یک
   بار از خط رویداد مطمئن می‌گیرد؛ شارژ مهمان با شماره صریح اسمش صفر می‌شود و ورودی قدیمی نمی‌تواند
   آن را دوباره مسلح کند؛ نمای مهمان درون‌یابی می‌شود و توپ به دیوار بازتاب می‌کند؛ ضربان دوطرفه
   با رفتن یکی به پس‌زمینه هر دو گوشی را متوقف و بازگشت را با شمارش ۳-۲-۱ ادامه می‌دهد.
@@ -162,6 +190,12 @@ java -cp build/test com.hermes.duel.EngineTest
 3. هر دو گوشی باید هم‌نسخه باشند (برنامه هشدار می‌دهد).
 4. به‌روزرسانی داخل برنامه به اینترنت و دسترسی به github.com نیاز دارد؛ ریلیزی که چک‌سام ندارد
    هرگز خودکار نصب نمی‌شود و صفحه انتشار باز می‌شود.
+
+### ارتقا از ۳٫۲ (اول حذف کنید)
+نسخهٔ ۳٫۲ و قبل‌تر با کلید امضای قدیمیِ منتشرشده امضا شده بودند. نسخهٔ ۳٫۳ به بعد با کلید خصوصی
+جدید امضا می‌شود، بنابراین اندروید نصب ۳٫۳٫۱ روی ۳٫۲ را رد می‌کند. **ابتدا روی هر دو گوشی برنامه
+را حذف کنید و سپس ۳٫۳٫۱ را نصب کنید** (حذف برنامه آمار و تنظیمات محلی را پاک می‌کند). از ۳٫۳ به
+بعد به‌روزرسانی داخل برنامه عادی کار می‌کند.
 
 ### بازی
 | مرحله | گوشی اول (میزبان) | گوشی دوم (مهمان) |
@@ -184,7 +218,7 @@ java -cp build/test com.hermes.duel.EngineTest
 ### معماری
 ```
 GameEngine.java       منطق خالص بازی (بدون API اندروید) → تست JVM
-Protocol.java         پروتکل ND4: وضعیت ۳۰Hz، رویدادها، ورودی+شارژ+epoch، ping/echo
+Protocol.java         پروتکل ND5: وضعیت ۳۰Hz، رویدادها، ورودی+شارژ+epoch، ping/echo
 Version.java          مقایسه نسخه («3.10» > «3.9»)
 UpdatePolicy.java     قواعد خالص به‌روزرسانی: digest اجباری sha256، افزایش versionCode
 RoundStats.java       آمار برد/باخت (دونفره و تمرین جدا)
@@ -204,14 +238,14 @@ tools/measure_paddle.py  سنجش پیکسلی موقعیت پدال از اسک
 tools/autoplay.py        ربات لمسی برای تست روی دستگاه (adb را از $ADB/$ANDROID_HOME/PATH می‌یابد)
 ```
 
-### پروتکل ND4
+### پروتکل ND5
 - میزبان → مهمان (فقط آخرین نسخه، ~۳۰Hz): `S,bx,by,vx,vy,ph,pg,sh,sg,wideH,wideG,freezeH,freezeG,alive,serveTimer,winner,pwType,pwX,pwY,lastHitter,wallH,wallG,wallHx,wallGx,slow,rally,maxRally,goalFlash,goalFlashSide,chargeH,chargeG,hot,seriesH,seriesG,tick,matchSeq,guestSmashSeq`
   (۳۷ توکن؛ `tick` قدیمی، مقدار خارج از محدوده و پیام تکراری/کهنه رد می‌شود).
 - میزبان → مهمان (رویدادها، صف مطمئن): `V,evSeq,tick,evMask,paddleOwner,shieldOwner,smashOwner,scorer`
   (بیت‌های `evMask`: دیوار=1، ضربه=2، گل=4، قدرت=8، برد=16، سپر=32، اسمش=64، bumper=128، اوردرایو=256).
 - مهمان → میزبان (ورودی، فقط آخرین نسخه): `I,<x>,<charge>,<smashEpoch>` — ورودی با epoch قدیمی‌تر از
   `guestSmashSeq` نمی‌تواند شارژ را دوباره مسلح کند.
-- هندشیک `HELLO ND4`؛ بازی مجدد `R` (میزبان فقط بعد از پایان مسابقه می‌پذیرد)؛ توقف/ادامه `PAUSE`/`RESUME`؛
+- هندشیک `HELLO ND5`؛ بازی مجدد `R` (میزبان فقط بعد از پایان مسابقه می‌پذیرد)؛ توقف/ادامه `PAUSE`/`RESUME`؛
   ضربان `P,<elapsedRealtime>` و پاسخ `E,<elapsedRealtime>`.
 - مالکیت پدال: میزبان مالک `ph/targetH`، مهمان مالک `pg/targetG`؛ خط وضعیت هرگز هدف پدال خودِ مهمان
   یا شارژ محلی او را بازنویسی نمی‌کند.
@@ -220,7 +254,7 @@ tools/autoplay.py        ربات لمسی برای تست روی دستگاه (
 ```bash
 ./gradlew assembleDebug                 # → app/build/outputs/apk/debug/app-debug.apk
 javac -encoding UTF-8 -d build/test \
-  app/src/main/java/com/hermes/duel/{GameEngine,Protocol,Version,S,AiController,UpdatePolicy,RoundStats}.java \
+  app/src/main/java/com/hermes/duel/{GameEngine,Protocol,Version,S,AiController,LinkState,UpdatePolicy,RoundStats}.java \
   tools/EngineTest.java
 java -cp build/test com.hermes.duel.EngineTest
 ./gradlew lintDebug                     # lint اندروید (abortOnError فعال است)
