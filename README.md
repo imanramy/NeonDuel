@@ -64,7 +64,6 @@ app/src/main/java/com/hermes/duel/
 tools/EngineTest.java  114 JVM checks (engine, protocol, versions, strings, robustness)
 tools/measure_paddle.py  pixel measurement of paddle position from a screenshot
 tools/autoplay.py       touch bot for on-device testing
-tools/publish.py        one-shot repo creation + push + release (token in .gh_token)
 ```
 
 ### Protocol ND3
@@ -152,7 +151,6 @@ app/src/main/java/com/hermes/duel/
 tools/EngineTest.java   ۱۱۴ بررسی JVM (موتور، پروتکل، نسخه، رشته‌ها، پایداری)
 tools/measure_paddle.py  سنجش پیکسلی موقعیت پدال از اسکرین‌شات
 tools/autoplay.py        ربات لمسی برای تست روی دستگاه
-tools/publish.py         ساخت مخزن + push + ریلیز (توکن در .gh_token)
 ```
 
 ### پروتکل ND3
