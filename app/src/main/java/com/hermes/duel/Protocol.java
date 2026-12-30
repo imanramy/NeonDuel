@@ -1,7 +1,7 @@
 package com.hermes.duel;
 
 /**
- * Line protocol over Bluetooth RFCOMM (version ND4).
+ * Line protocol over Bluetooth RFCOMM (version ND5).
  * Host is authoritative and broadcasts state at ~30 Hz; guest sends paddle input and heartbeats.
  * All floats travel as integers in tenths to keep lines tiny.
  *
@@ -11,10 +11,12 @@ package com.hermes.duel;
  *    every hit / wall / shield / bumper / power / goal / win exactly once
  *  - input carries the guest's smash epoch so a stale input can never re-arm the charge
  *  - state carries no events and is sent latest-only; a stale tick is rejected
+ * ND5: the V line also carries the match winner, so the guest's win/lose sound never depends on
+ * the state packet arriving first.
  */
 public final class Protocol {
 
-    public static final String VERSION = "ND4";
+    public static final String VERSION = "ND5";
     public static final String HELLO = "HELLO " + VERSION;
     public static final String REMATCH = "R";
     public static final String PAUSE = "PAUSE";
@@ -58,6 +60,7 @@ public final class Protocol {
         public int shieldOwner;
         public int smashOwner;
         public int scorer;
+        public int winner;
     }
 
     /** Host -> guest state line. */
@@ -283,13 +286,14 @@ public final class Protocol {
         }
     }
 
-    /** Host -> guest reliable event line "V,evSeq,tick,ev,paddleOwner,shieldOwner,smashOwner,scorer". */
+    /** Host -> guest reliable event line "V,evSeq,tick,ev,paddleOwner,shieldOwner,smashOwner,scorer,winner". */
     public static String encodeEvents(NetEvents ev) {
         return EVENTS_PREFIX + ev.evSeq + "," + ev.tick + "," + ev.ev + ","
-                + ev.paddleOwner + "," + ev.shieldOwner + "," + ev.smashOwner + "," + ev.scorer;
+                + ev.paddleOwner + "," + ev.shieldOwner + "," + ev.smashOwner + "," + ev.scorer + ","
+                + ev.winner;
     }
 
-    public static final int EVENT_FIELDS = 8;
+    public static final int EVENT_FIELDS = 9;
 
     public static boolean parseEvents(String line, NetEvents out) {
         if (line == null || !line.startsWith(EVENTS_PREFIX) || out == null) return false;
@@ -303,7 +307,8 @@ public final class Protocol {
             out.shieldOwner = Integer.parseInt(f[5]);
             out.smashOwner = Integer.parseInt(f[6]);
             out.scorer = Integer.parseInt(f[7]);
-            return out.evSeq >= 0 && out.tick >= 0;
+            out.winner = Integer.parseInt(f[8]);
+            return out.evSeq >= 0 && out.tick >= 0 && out.winner >= 0 && out.winner <= 2;
         } catch (NumberFormatException ex) {
             return false;
         }

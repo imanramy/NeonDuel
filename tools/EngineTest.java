@@ -32,6 +32,7 @@ public class EngineTest {
         versionCompare();
         localisation();
         protocolNd4();
+        linkStateCloseAndDisconnect();
         guestInterpolation();
         widePaddleClamp();
         statsAndRematch();
@@ -464,7 +465,7 @@ public class EngineTest {
         check("series round-trips", a.seriesH == b.seriesH && a.seriesG == b.seriesG);
         check("state field count matches the encoder", line.split(",").length == Protocol.STATE_FIELDS);
         check("ping round-trips", Protocol.decodePing(Protocol.encodePing(123456789L)) == 123456789L);
-        check("protocol version token is ND4", "ND4".equals(Protocol.VERSION) && ("HELLO " + Protocol.VERSION).equals(Protocol.HELLO));
+        check("protocol version token is ND5", "ND5".equals(Protocol.VERSION) && ("HELLO " + Protocol.VERSION).equals(Protocol.HELLO));
 
         check("input round-trips", Math.abs(Protocol.decodeInput(Protocol.encodeInput(42.3f, 0.7f)) - 42.3f) <= 0.05f);
         check("input charge round-trips", Math.abs(Protocol.decodeInputCharge(Protocol.encodeInput(42.3f, 0.7f)) - 0.7f) <= 0.05f);
@@ -643,11 +644,18 @@ public class EngineTest {
         // events line round-trip
         Protocol.NetEvents ev = new Protocol.NetEvents();
         ev.evSeq = 7; ev.tick = t0; ev.ev = Protocol.EV_PADDLE | Protocol.EV_SMASH;
-        ev.paddleOwner = 1; ev.shieldOwner = 0; ev.smashOwner = 1; ev.scorer = 0;
+        ev.paddleOwner = 1; ev.shieldOwner = 0; ev.smashOwner = 1; ev.scorer = 0; ev.winner = 0;
         Protocol.NetEvents out = new Protocol.NetEvents();
         check("ND4 events line round-trips", Protocol.parseEvents(Protocol.encodeEvents(ev), out)
                 && out.evSeq == 7 && out.tick == t0 && out.ev == (Protocol.EV_PADDLE | Protocol.EV_SMASH)
                 && out.paddleOwner == 1 && out.smashOwner == 1);
+        ev.ev = Protocol.EV_WIN; ev.winner = 2;
+        check("ND5 win event carries the winner for the guest's win/lose sound",
+                Protocol.parseEvents(Protocol.encodeEvents(ev), out) && out.winner == 2
+                        && Protocol.encodeEvents(ev).split(",").length == Protocol.EVENT_FIELDS);
+        ev.winner = 3;
+        check("ND5 event line rejects an invalid winner",
+                !Protocol.parseEvents(Protocol.encodeEvents(ev), out));
         check("ND4 malformed events line is rejected", !Protocol.parseEvents("V,1,2", new Protocol.NetEvents())
                 && !Protocol.parseEvents("S,1,2,3", new Protocol.NetEvents()));
 
@@ -660,6 +668,55 @@ public class EngineTest {
         check("ND4 ping and echo round-trip",
                 Protocol.decodePing(Protocol.encodePing(1234L)) == 1234L
                         && Protocol.decodeEcho(Protocol.encodeEcho(4321L)) == 4321L);
+    }
+
+    /** 3.3.1: close()/disconnect semantics (queues, generations, exactly-once disconnect). */
+    private static void linkStateCloseAndDisconnect() {
+        LinkState s = new LinkState();
+        int g1 = s.begin();
+        check("link begin exposes a live generation", s.isCurrent(g1) && s.isActive() && !s.isAttached());
+        s.attach(g1);
+        check("link attach marks the generation attached", s.isAttached());
+        s.offerReliable("HELLO ND5");
+        s.offerReliable("R");
+        s.offerLatest("S,tick-1");
+        s.offerLatest("S,tick-2");           // latest-only replaces the older state
+        s.offerDroppable("P,1");
+        check("reliable lines stay in FIFO order", "HELLO ND5".equals(s.next(10, g1)));
+        check("reliable FIFO continues before latest", "R".equals(s.next(10, g1)));
+        check("droppable queue is drained before latest", "P,1".equals(s.next(10, g1)));
+        check("only the latest state line is kept", "S,tick-2".equals(s.next(10, g1)) && !s.hasLatest());
+        check("empty queue times out with null", s.next(5, g1) == null);
+
+        // bounded queues drop the oldest entries
+        for (int i = 0; i < LinkState.MAX_RELIABLE + 10; i++) s.offerReliable("r" + i);
+        for (int i = 0; i < LinkState.MAX_DROPPABLE + 10; i++) s.offerDroppable("d" + i);
+        check("reliable queue is bounded", s.reliableSize() == LinkState.MAX_RELIABLE);
+        check("droppable queue is bounded", s.droppableSize() == LinkState.MAX_DROPPABLE);
+
+        // close(): queues dropped, generation invalidated, late offers ignored
+        s.close();
+        check("close invalidates the generation and clears queues",
+                !s.isCurrent(g1) && !s.isActive() && !s.isAttached()
+                        && s.reliableSize() == 0 && s.droppableSize() == 0 && !s.hasLatest());
+        s.offerReliable("late");
+        s.offerLatest("late");
+        check("offers after close are ignored", s.reliableSize() == 0 && !s.hasLatest());
+        check("a closed generation returns no lines", s.next(5, g1) == null);
+        check("disconnect of a closed generation is ignored", !s.disconnect(g1));
+        int g2 = s.begin();
+        check("begin after close yields a fresh generation", g2 != g1 && s.isCurrent(g2));
+
+        // disconnect(): fires exactly once, clears everything, makes late packets stale
+        s.attach(g2);
+        s.offerReliable("S,old");
+        check("disconnect returns true once for the live link", s.disconnect(g2) && !s.disconnect(g2));
+        check("disconnect clears the queues and detaches",
+                !s.isActive() && !s.isAttached() && s.reliableSize() == 0);
+        check("late lines after disconnect are rejected", s.next(5, g2) == null);
+        int g3 = s.begin();
+        check("old generation cannot touch the new link",
+                !s.isCurrent(g2) && !s.disconnect(g2) && s.isCurrent(g3));
     }
 
     /** N6: guest ball is interpolated toward snapshots and reflects off the side walls. */

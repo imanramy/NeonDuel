@@ -37,6 +37,7 @@ jobs:
             app/src/main/java/com/hermes/duel/Version.java \
             app/src/main/java/com/hermes/duel/S.java \
             app/src/main/java/com/hermes/duel/AiController.java \
+            app/src/main/java/com/hermes/duel/LinkState.java \
             app/src/main/java/com/hermes/duel/UpdatePolicy.java \
             app/src/main/java/com/hermes/duel/RoundStats.java \
             tools/EngineTest.java

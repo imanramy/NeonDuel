@@ -250,6 +250,12 @@ public class GameView extends View {
             localEpoch = guestSmashSeq;
             localCharge = 0f;
             chargeReadyPlayed = false;
+        } else if (metaIn.guestSmashSeq >= 0 && metaIn.guestSmashSeq < guestSmashSeq) {
+            // host restarted the epoch (new match): follow it down and clear our charge
+            guestSmashSeq = metaIn.guestSmashSeq;
+            localEpoch = guestSmashSeq;
+            localCharge = 0f;
+            chargeReadyPlayed = false;
         }
         gameViewLastRxNs = System.nanoTime();
         return true;
@@ -310,7 +316,10 @@ public class GameView extends View {
             addPopup(S.t("g_overdrive"), GameEngine.W / 2f, GameEngine.H / 2f - 16f, C_DANGER, 1.5f);
         }
         if ((ev & Protocol.EV_WIN) != 0) {
-            play(e.winner != 0 && (e.winner == 1) == host ? S_WIN : S_LOSE);
+            // the winner travels in the event line itself, so it cannot depend on the state order
+            boolean iWon = evIn.winner != 0 ? (evIn.winner == 1) == host
+                    : (e.winner != 0 && (e.winner == 1) == host);
+            play(iWon ? S_WIN : S_LOSE);
             buzz(140);
             shake = 14f;
         }
@@ -365,6 +374,10 @@ public class GameView extends View {
         guestWaiting = false;
         ai.reset();
         outEv = 0;
+        // a new match restarts the smash epoch on both sides (host sends guestSmashSeq = 0)
+        guestSmashSeq = 0;
+        localEpoch = 0;
+        lastEvSeq = -1;
         lastSentX = -999f; lastSentCharge = -1f; lastSentEpoch = -1;
     }
 
@@ -479,6 +492,7 @@ public class GameView extends View {
                 ev.shieldOwner = outShieldOwner;
                 ev.smashOwner = outSmashOwner;
                 ev.scorer = outScorer;
+                ev.winner = e.winner;
                 link.sendReliable(Protocol.encodeEvents(ev));
                 outEv = 0;
             }
