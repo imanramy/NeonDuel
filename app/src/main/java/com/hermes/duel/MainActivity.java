@@ -200,8 +200,13 @@ public class MainActivity extends Activity implements LinkSession.Callback {
         super.onResume();
         foreground = true;
         if (inGame && gameView != null) {
-            gameView.onHostResumed();
-            if (session != null) session.sendPaused(false);
+            if (exitDialogShowing) {
+                // still deciding whether to leave: stay frozen on both phones
+                gameView.onHostPaused();
+            } else {
+                gameView.onHostResumed();
+                if (session != null) session.sendPaused(false);
+            }
         }
         if (pendingInstall != null) {
             // Came back from the "install unknown apps" settings screen. Install only if the user
@@ -289,6 +294,7 @@ public class MainActivity extends Activity implements LinkSession.Callback {
     // ------------------------------------------------------------------ menu
 
     private void showMenu() {
+        exitDialogShowing = false;
         cancelUpdateRun();
         stopScanAndReceiver();
         if (gameView != null) { gameView.stop(); gameView = null; }
@@ -1273,18 +1279,41 @@ public class MainActivity extends Activity implements LinkSession.Callback {
         return c;
     }
 
-    /** X1: leaving mid-match (Exit button or Back) asks for confirmation first. */
+    private boolean exitDialogShowing = false;
+
+    /**
+     * X1 + 3.3.1: leaving mid-match (Exit button or Back) asks for confirmation first. While the
+     * dialog is open the game is frozen, and in a two-phone match the opponent is told to pause too
+     * (they see the pause overlay and resume with the countdown once this dialog is dismissed).
+     */
     private void confirmExit() {
-        if (!inGame) return;
+        if (!inGame || gameView == null || exitDialogShowing) return;
+        exitDialogShowing = true;
+        gameView.onHostPaused();
+        if (session != null) session.sendPaused(true);
+
         new AlertDialog.Builder(this)
                 .setTitle(S.t("exit_confirm_title"))
                 .setMessage(S.t("exit_confirm_msg"))
-                .setPositiveButton(S.t("exit_confirm_btn"), (d, w) -> leaveGame(""))
-                .setNegativeButton(S.t("continue_btn"), null)
+                .setPositiveButton(S.t("exit_confirm_btn"), (d, w) -> {
+                    exitDialogShowing = false;
+                    leaveGame("");
+                })
+                .setNegativeButton(S.t("continue_btn"), (d, w) -> resumeAfterExitDialog())
+                .setOnCancelListener(d -> resumeAfterExitDialog())
                 .show();
     }
 
+    private void resumeAfterExitDialog() {
+        if (!exitDialogShowing) return;
+        exitDialogShowing = false;
+        if (!inGame || gameView == null) return;
+        gameView.onHostResumed();
+        if (session != null) session.sendPaused(false);
+    }
+
     private void leaveGame(String reason) {
+        exitDialogShowing = false;
         if (gameView != null) { gameView.stop(); gameView = null; }
         inGame = false;
         closeLink();
