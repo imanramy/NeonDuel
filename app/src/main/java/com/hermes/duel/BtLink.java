@@ -1,5 +1,6 @@
 package com.hermes.duel;
 
+import android.annotation.SuppressLint;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothServerSocket;
@@ -28,6 +29,10 @@ import java.util.UUID;
  *  - every connection has a generation number: sockets, threads and queued callbacks of an old
  *    connection can never affect a newer one or revive a closed link
  */
+// Every Bluetooth call here is reached only after MainActivity.hasBtPermissions()/requestBtPermissions()
+// has granted BLUETOOTH_CONNECT / BLUETOOTH_SCAN / BLUETOOTH_ADVERTISE (or ACCESS_FINE_LOCATION on
+// Android 11-); lint cannot follow that cross-class guard, so MissingPermission is suppressed here.
+@SuppressLint("MissingPermission")
 public class BtLink {
 
     public static final UUID UUID_SPP =

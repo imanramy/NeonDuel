@@ -1,6 +1,7 @@
 package com.hermes.duel;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
@@ -41,6 +42,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
+// Bluetooth calls are guarded at runtime by hasBtPermissions()/requestBtPermissions() below and by
+// try/catch SecurityException around adapter access; lint cannot follow the helper, hence the
+// class-level suppression of MissingPermission.
+@SuppressLint("MissingPermission")
 public class MainActivity extends Activity implements LinkSession.Callback {
 
     private static final int REQ_PERM = 11;
