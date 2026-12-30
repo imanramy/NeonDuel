@@ -2,6 +2,7 @@ package com.hermes.duel;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
@@ -11,12 +12,16 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.location.LocationManager;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -31,17 +36,17 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
-import java.io.File;
-
-public class MainActivity extends Activity implements BtLink.Listener {
+public class MainActivity extends Activity implements LinkSession.Callback {
 
     private static final int REQ_PERM = 11;
     private static final int REQ_ENABLE = 12;
     private static final int REQ_DISCOVER = 13;
+    private static final int DISCOVER_SECONDS = 300;
 
     private static final int C_BG = 0xFF06070D;
     private static final int C_CARD = 0xFF10131F;
@@ -57,27 +62,34 @@ public class MainActivity extends Activity implements BtLink.Listener {
     private FrameLayout root;
     private BluetoothAdapter adapter;
     private BtLink link;
+    private LinkSession session;
     private GameEngine engine;
     private GameView gameView;
     private Sfx sfx;
+    private UpdateManager updateManager;
+    private final Handler ui = new Handler(Looper.getMainLooper());
 
     private boolean asHost;
     private boolean inGame;
     private boolean scanning;
+    private boolean foreground = true;
     private Runnable pendingAction;
+    private boolean pendingActionNeedsHost;
 
     private LinearLayout deviceList;
     private TextView joinStatus;
     private Button scanButton;
     private final Map<String, BluetoothDevice> devices = new LinkedHashMap<>();
 
+    private TextView discoverStatus;
+    private Button discoverAgain;
+    private Runnable discoverExpiry;
+
     private static final String PREFS = "nd_prefs";
     private SharedPreferences prefs;
-    private boolean soundOn = true, vibOn = true;
+    private boolean soundOn = true, vibOn = true, reduceMotion = false;
     private int aiLevel = 1;
     private String lang = S.EN;
-    private long pingSentAt = 0;
-    private boolean statsRecorded = false;
 
     private UpdateChecker.Release updateInfo;
     private boolean updateChecking = false;
@@ -105,6 +117,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);   // X9: volume keys control game sound
         hideSystemUi();
 
         root = new FrameLayout(this);
@@ -114,11 +127,13 @@ public class MainActivity extends Activity implements BtLink.Listener {
         sfx = new Sfx();
         sfx.init(this);
 
+        updateManager = new UpdateManager(this);
         adapter = BluetoothAdapter.getDefaultAdapter();
         engine = new GameEngine();
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         soundOn = prefs.getBoolean("sound", true);
         vibOn = prefs.getBoolean("vibrate", true);
+        reduceMotion = prefs.getBoolean("reduceMotion", false);
         aiLevel = prefs.getInt("ai", 1);
         lang = prefs.getString("lang", S.EN);
         S.set(lang);
@@ -142,16 +157,23 @@ public class MainActivity extends Activity implements BtLink.Listener {
 
     @Override protected void onDestroy() {
         super.onDestroy();
-        unregisterReceiverSafely();
+        ui.removeCallbacksAndMessages(null);
+        stopScanAndReceiver();
+        if (updateManager != null) updateManager.cancel();
         if (gameView != null) gameView.stop();
-        if (link != null) link.close();
+        closeLink();
         if (sfx != null) sfx.release();
     }
 
     @Override public void onBackPressed() {
-        if (inGame) { leaveGame(""); return; }
-        if (link != null) { link.close(); link = null; }
-        if (root.getChildCount() > 0 && root.getTag() != null && "menu".equals(root.getTag())) {
+        String tag = root.getTag() == null ? "" : root.getTag().toString();
+        if (inGame) { confirmExit(); return; }
+        if ("update".equals(tag)) {
+            cancelUpdateAndMenu();
+            return;
+        }
+        closeLink();
+        if ("menu".equals(tag)) {
             super.onBackPressed();
         } else {
             showMenu();
@@ -160,12 +182,22 @@ public class MainActivity extends Activity implements BtLink.Listener {
 
     @Override protected void onPause() {
         super.onPause();
-        if (gameView != null) gameView.stop();
+        foreground = false;
+        if (inGame && gameView != null) {
+            if (session != null) session.sendPaused(true);
+            gameView.onHostPaused();
+        } else if (gameView != null) {
+            gameView.stop();
+        }
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (gameView != null && inGame) gameView.start();
+        foreground = true;
+        if (inGame && gameView != null) {
+            gameView.onHostResumed();
+            if (session != null) session.sendPaused(false);
+        }
         if (pendingInstall != null) {
             // Came back from the "install unknown apps" settings screen. Install only if the user
             // actually granted it; otherwise drop the pending install so it cannot fire later from
@@ -252,10 +284,14 @@ public class MainActivity extends Activity implements BtLink.Listener {
     // ------------------------------------------------------------------ menu
 
     private void showMenu() {
-        updateRunId++;
-        unregisterReceiverSafely();
+        cancelUpdateRun();
+        stopScanAndReceiver();
         if (gameView != null) { gameView.stop(); gameView = null; }
         inGame = false;
+        closeLink();
+        discoverStatus = null;
+        discoverAgain = null;
+        cancelDiscoverExpiry();
 
         FrameLayout wrap = new FrameLayout(this);
         LinearLayout col = column();
@@ -350,10 +386,10 @@ public class MainActivity extends Activity implements BtLink.Listener {
         if (manual) toast(S.t("checking"));
         UpdateChecker.check(appVersion(), r -> {
             updateChecking = false;
-            updateChecked = true;
+            if (r != null) updateChecked = true;   // U6: only a successful answer is cached
             boolean hadUpdate = updateInfo != null && updateInfo.newer;
-            updateInfo = r;
-            boolean hasUpdate = r != null && r.newer;
+            if (r != null) updateInfo = r;
+            boolean hasUpdate = updateInfo != null && updateInfo.newer;
             if (manual) {
                 if (r == null) toast(S.t("no_connection"));
                 else if (r.newer) toast(S.f("update_found", r.version));
@@ -361,6 +397,21 @@ public class MainActivity extends Activity implements BtLink.Listener {
             }
             if (hasUpdate != hadUpdate && "menu".equals(root.getTag())) showMenu();
         });
+    }
+
+    private NeonProgressView updateBar;
+    private TextView updateStatus;
+    private Button updateAction;
+    private int updateRunId = 0;
+
+    private void cancelUpdateRun() {
+        updateRunId++;
+        if (updateManager != null) updateManager.cancel();
+    }
+
+    private void cancelUpdateAndMenu() {
+        cancelUpdateRun();
+        showMenu();
     }
 
     /** In-app update screen: title, neon progress bar with %, status line, notes, cancel/retry. */
@@ -383,7 +434,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
         updateStatus = text(S.t("update_downloading"), 15, C_TEXT, false);
         col.addView(updateStatus);
 
-        // release notes (first few lines)
+        // release notes
         if (info.notes != null && !info.notes.trim().isEmpty()) {
             TextView notesTitle = text(S.t("update_notes"), 14, C_CYAN, true);
             LinearLayout.LayoutParams ntlp = new LinearLayout.LayoutParams(
@@ -403,10 +454,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         alp.setMargins(0, dp(28), 0, 0);
         updateAction.setLayoutParams(alp);
-        updateAction.setOnClickListener(v -> {
-            updateRunId++;              // cancel any download in flight
-            showMenu();
-        });
+        updateAction.setOnClickListener(v -> cancelUpdateAndMenu());
         col.addView(updateAction);
 
         ScrollView sv = new ScrollView(this);
@@ -419,13 +467,15 @@ public class MainActivity extends Activity implements BtLink.Listener {
             showMenu();
             return;
         }
+        // U2: no checksum published -> never auto-install; send the user to the release page
+        if (!UpdatePolicy.hasUsableDigest(info.digest)) {
+            toast(S.t("update_no_digest"));
+            openUrl(info.pageUrl);
+            showMenu();
+            return;
+        }
         startUpdateDownload(info);
     }
-
-    private NeonProgressView updateBar;
-    private TextView updateStatus;
-    private Button updateAction;
-    private int updateRunId = 0;
 
     private void startUpdateDownload(final UpdateChecker.Release info) {
         final int run = ++updateRunId;
@@ -434,15 +484,9 @@ public class MainActivity extends Activity implements BtLink.Listener {
         if (updateAction != null) {
             updateAction.setText(S.t("cancel"));
             updateAction.setEnabled(true);
-            updateAction.setOnClickListener(v -> {
-                updateRunId++;
-                showMenu();
-            });
+            updateAction.setOnClickListener(v -> cancelUpdateAndMenu());
         }
-        // one file per attempt: a cancelled download still finishing in the background must not
-        // overlap with a retry and corrupt the APK
-        final String name = "update-" + run + ".apk";
-        UpdateChecker.download(this, info.apkUrl, name, info.digest, new UpdateChecker.Progress() {
+        updateManager.startDownload(info, new UpdateManager.Progress() {
             @Override public void onProgress(int pct) {
                 if (run != updateRunId) return;
                 if (updateBar != null) updateBar.setProgress(pct);
@@ -451,21 +495,26 @@ public class MainActivity extends Activity implements BtLink.Listener {
 
             @Override public void onDone(File file) {
                 if (run != updateRunId) return;
-                if (!UpdateChecker.verifyApk(MainActivity.this, file)) {
-                    file.delete();
-                    updateFailed(info, S.t("update_corrupt"));
-                    return;
-                }
-                cleanupOldUpdates(file);
+                updateManager.cleanupOld(file);
                 if (updateBar != null) updateBar.setProgress(100);
                 if (updateStatus != null) updateStatus.setText(S.t("update_installing"));
                 if (updateAction != null) updateAction.setEnabled(false);
+                if (!foreground) {
+                    // U5: finished while the activity is in the background -> install on resume
+                    pendingInstall = file;
+                    pendingInstallUrl = info.pageUrl;
+                    return;
+                }
                 installApk(file, info.pageUrl);
             }
 
             @Override public void onError(String message) {
                 if (run != updateRunId) return;
                 updateFailed(info, message);
+            }
+
+            @Override public void onCancelled() {
+                // screen already left or Cancel pressed
             }
         });
     }
@@ -480,20 +529,8 @@ public class MainActivity extends Activity implements BtLink.Listener {
         }
     }
 
-    /** Removes older downloaded update APKs so only the verified one stays on disk. */
-    private void cleanupOldUpdates(File keep) {
-        try {
-            File dir = getExternalFilesDir(null);
-            if (dir == null) return;
-            File[] files = dir.listFiles();
-            if (files == null) return;
-            for (File f : files) {
-                if (!f.isFile() || f.equals(keep)) continue;
-                String n = f.getName();
-                if (n.startsWith("update-") && n.endsWith(".apk") || "update.apk".equals(n)) f.delete();
-            }
-        } catch (Exception ignored) {}
-    }
+    private File pendingInstall;
+    private String pendingInstallUrl;
 
     private void installApk(File apk, String fallbackUrl) {
         try {
@@ -504,7 +541,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
                 pendingInstallUrl = fallbackUrl;
                 toast(S.t("update_perm_toast"));
                 try {
-                    startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:" + getPackageName())));
                 } catch (Exception ignored) {}
                 return;
@@ -513,16 +550,13 @@ public class MainActivity extends Activity implements BtLink.Listener {
             Intent i = new Intent(Intent.ACTION_VIEW);
             i.setDataAndType(uri, "application/vnd.android.package-archive");
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            i.setClipData(ClipData.newRawUri("apk", uri));   // some OEM installers only honour the grant on the clip
+            i.setClipData(ClipData.newRawUri("apk", uri));
             startActivity(i);
         } catch (Exception e) {
             toast(S.t("update_manual_install"));
             openUrl(fallbackUrl);
         }
     }
-
-    private File pendingInstall;
-    private String pendingInstallUrl;
 
     private void openUrl(String url) {
         try {
@@ -536,11 +570,29 @@ public class MainActivity extends Activity implements BtLink.Listener {
         return lv == 0 ? S.t("easy") : (lv == 1 ? S.t("normal") : S.t("hard"));
     }
 
+    // ------------------------------------------------------------------ stats
+
+    private RoundStats.Bucket loadBucket(boolean practice) {
+        String p = practice ? "p_" : "";
+        return new RoundStats.Bucket(prefs.getInt(p + "wins", 0), prefs.getInt(p + "losses", 0),
+                prefs.getInt(p + "bestRally", 0), prefs.getInt(p + "streak", 0));
+    }
+
+    private void saveBucket(boolean practice, RoundStats.Bucket b) {
+        String p = practice ? "p_" : "";
+        prefs.edit().putInt(p + "wins", b.wins).putInt(p + "losses", b.losses)
+                .putInt(p + "bestRally", b.bestRally).putInt(p + "streak", b.streak).apply();
+    }
+
     private String statsLine() {
-        int w = prefs.getInt("wins", 0), l = prefs.getInt("losses", 0);
-        int best = prefs.getInt("bestRally", 0), streak = prefs.getInt("streak", 0);
-        if (w == 0 && l == 0) return S.t("stats_first");
-        return S.f("stats_wl", w, l, best) + (streak >= 2 ? S.f("stats_streak", streak) : "");
+        RoundStats.Bucket d = loadBucket(false);
+        String line;
+        if (d.wins == 0 && d.losses == 0) line = S.t("stats_first");
+        else line = S.f("stats_wl", d.wins, d.losses, d.bestRally)
+                + (d.streak >= 2 ? S.f("stats_streak", d.streak) : "");
+        RoundStats.Bucket p = loadBucket(true);
+        if (p.wins + p.losses > 0) line += "\n" + S.f("stats_practice_fmt", p.wins, p.losses, p.bestRally);
+        return line;
     }
 
     // ------------------------------------------------------------------ settings
@@ -559,6 +611,11 @@ public class MainActivity extends Activity implements BtLink.Listener {
         col.addView(settingRow(S.t("vibration"), vibOn, v -> {
             vibOn = v;
             prefs.edit().putBoolean("vibrate", v).apply();
+        }));
+
+        col.addView(settingRow(S.t("reduce_motion"), reduceMotion, v -> {
+            reduceMotion = v;
+            prefs.edit().putBoolean("reduceMotion", v).apply();
         }));
 
         // language: English / فارسی (applies immediately)
@@ -604,7 +661,6 @@ public class MainActivity extends Activity implements BtLink.Listener {
         row.setLayoutDirection(S.fa() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         String[] labels = {S.t("easy"), S.t("normal"), S.t("hard")};
         int[] colors = {C_WIDE, C_FREEZE, C_DANGER};
-        Button[] btns = new Button[3];
         for (int i = 0; i < 3; i++) {
             final int lv = i;
             Button b = button(labels[i], colors[i], aiLevel == i);
@@ -618,7 +674,6 @@ public class MainActivity extends Activity implements BtLink.Listener {
                 prefs.edit().putInt("ai", lv).apply();
                 showSettings();
             });
-            btns[i] = b;
             row.addView(b);
         }
         col.addView(row);
@@ -629,8 +684,9 @@ public class MainActivity extends Activity implements BtLink.Listener {
         rlp.setMargins(0, dp(28), 0, 0);
         reset.setLayoutParams(rlp);
         reset.setOnClickListener(v -> {
-            prefs.edit().putInt("wins", 0).putInt("losses", 0)
-                    .putInt("bestRally", 0).putInt("streak", 0).apply();
+            prefs.edit().putInt("wins", 0).putInt("losses", 0).putInt("bestRally", 0).putInt("streak", 0)
+                    .putInt("p_wins", 0).putInt("p_losses", 0).putInt("p_bestRally", 0).putInt("p_streak", 0)
+                    .apply();
             toast(S.t("stats_cleared"));
             showSettings();
         });
@@ -707,19 +763,29 @@ public class MainActivity extends Activity implements BtLink.Listener {
 
     // ------------------------------------------------------------------ permissions
 
-    private boolean hasBtPermissions() {
+    private boolean hasBtPermissions(boolean host) {
         if (Build.VERSION.SDK_INT >= 31) {
-            return checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            boolean ok = checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
                     && checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
+            if (host) ok = ok && checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED;
+            return ok;
         }
         return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void requestBtPermissions() {
+    private void requestBtPermissions(boolean host) {
+        pendingActionNeedsHost = host;
         if (Build.VERSION.SDK_INT >= 31) {
-            requestPermissions(new String[]{
-                    Manifest.permission.BLUETOOTH_CONNECT,
-                    Manifest.permission.BLUETOOTH_SCAN}, REQ_PERM);
+            if (host) {
+                requestPermissions(new String[]{
+                        Manifest.permission.BLUETOOTH_CONNECT,
+                        Manifest.permission.BLUETOOTH_SCAN,
+                        Manifest.permission.BLUETOOTH_ADVERTISE}, REQ_PERM);
+            } else {
+                requestPermissions(new String[]{
+                        Manifest.permission.BLUETOOTH_CONNECT,
+                        Manifest.permission.BLUETOOTH_SCAN}, REQ_PERM);
+            }
         } else {
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, REQ_PERM);
         }
@@ -736,7 +802,54 @@ public class MainActivity extends Activity implements BtLink.Listener {
             if (r != null) r.run();
         } else {
             toast(S.t("perm_needed"));
+            boolean permanent = false;
+            for (String perm : permissions) {
+                if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED
+                        && !shouldShowRequestPermissionRationale(perm)) {
+                    permanent = true;
+                }
+            }
+            if (permanent) showOpenSettingsDialog(S.t("perm_denied_forever"), Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
         }
+    }
+
+    private void showOpenSettingsDialog(String message, String action) {
+        new AlertDialog.Builder(this)
+                .setMessage(message)
+                .setPositiveButton(S.t("open_settings"), (d, w) -> {
+                    try {
+                        Intent i = new Intent(action, Uri.parse("package:" + getPackageName()));
+                        startActivity(i);
+                    } catch (Exception ignored) {}
+                })
+                .setNegativeButton(S.t("cancel"), null)
+                .show();
+    }
+
+    private boolean locationEnabled() {
+        try {
+            LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return true;
+            return lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                    || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    /** X4: on Android 11 and older, scanning requires system location to be on. */
+    private boolean requireLocationIfNeeded() {
+        if (Build.VERSION.SDK_INT > 30) return true;
+        if (locationEnabled()) return true;
+        new AlertDialog.Builder(this)
+                .setMessage(S.t("location_off"))
+                .setPositiveButton(S.t("open_location"), (d, w) -> {
+                    try { startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)); }
+                    catch (Exception ignored) {}
+                })
+                .setNegativeButton(S.t("cancel"), null)
+                .show();
+        return false;
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -749,6 +862,28 @@ public class MainActivity extends Activity implements BtLink.Listener {
             } else {
                 toast(S.t("bt_off"));
             }
+        } else if (requestCode == REQ_DISCOVER) {
+            // resultCode is the granted duration in seconds (or RESULT_CANCELED = 0)
+            cancelDiscoverExpiry();
+            if (resultCode > 0) {
+                if (discoverStatus != null) discoverStatus.setText(S.t("host_hint"));
+                if (discoverAgain != null) discoverAgain.setVisibility(View.VISIBLE);
+                discoverExpiry = () -> {
+                    if (discoverStatus != null) discoverStatus.setText(S.t("discover_expired"));
+                    if (discoverAgain != null) discoverAgain.setVisibility(View.VISIBLE);
+                };
+                ui.postDelayed(discoverExpiry, (resultCode + 1) * 1000L);
+            } else {
+                if (discoverStatus != null) discoverStatus.setText(S.t("discover_failed"));
+                if (discoverAgain != null) discoverAgain.setVisibility(View.VISIBLE);
+            }
+        }
+    }
+
+    private void cancelDiscoverExpiry() {
+        if (discoverExpiry != null) {
+            ui.removeCallbacks(discoverExpiry);
+            discoverExpiry = null;
         }
     }
 
@@ -756,9 +891,10 @@ public class MainActivity extends Activity implements BtLink.Listener {
 
     private void onHostClicked() {
         if (adapter == null) { toast(S.t("bt_unsupported")); return; }
-        if (!hasBtPermissions()) {
+        if (!requireLocationIfNeeded()) return;
+        if (!hasBtPermissions(true)) {
             pendingAction = this::onHostClicked;
-            requestBtPermissions();
+            requestBtPermissions(true);
             return;
         }
         if (!adapter.isEnabled()) {
@@ -774,15 +910,25 @@ public class MainActivity extends Activity implements BtLink.Listener {
     private void beginHost() {
         asHost = true;
         showHostScreen();
-        if (link != null) link.close();
+        closeLink();
         link = new BtLink();
-        link.setListener(this);
+        session = new LinkSession(link, true, this);
+        session.start();
         link.host(adapter);
+        requestDiscoverable();
+    }
+
+    private void requestDiscoverable() {
+        // B1: ACTION_REQUEST_DISCOVERABLE has no empty catch — failures are reported on screen,
+        // and the host screen always offers "Make discoverable again" (also needed after 300s)
         try {
             Intent d = new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE);
-            d.putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300);
+            d.putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, DISCOVER_SECONDS);
             startActivityForResult(d, REQ_DISCOVER);
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            if (discoverStatus != null) discoverStatus.setText(S.t("discover_failed"));
+            toast(S.t("discover_failed"));
+        }
     }
 
     private String myName() {
@@ -813,12 +959,17 @@ public class MainActivity extends Activity implements BtLink.Listener {
         name.setLayoutParams(nlp);
         col.addView(name);
 
-        TextView hint = text(S.t("host_hint"), 14, C_DIM, false);
+        discoverStatus = text(S.t("host_hint"), 14, C_DIM, false);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hlp.setMargins(0, dp(12), 0, 0);
-        hint.setLayoutParams(hlp);
-        col.addView(hint);
+        discoverStatus.setLayoutParams(hlp);
+        col.addView(discoverStatus);
+
+        discoverAgain = button(S.t("discover_again"), C_CYAN, false);
+        discoverAgain.setOnClickListener(v -> requestDiscoverable());
+        discoverAgain.setVisibility(View.GONE);
+        col.addView(discoverAgain);
 
         Button cancel = button(S.t("cancel"), C_MAGENTA, false);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
@@ -826,7 +977,8 @@ public class MainActivity extends Activity implements BtLink.Listener {
         clp.setMargins(0, dp(36), 0, 0);
         cancel.setLayoutParams(clp);
         cancel.setOnClickListener(v -> {
-            if (link != null) { link.close(); link = null; }
+            cancelDiscoverExpiry();
+            closeLink();
             showMenu();
         });
         col.addView(cancel);
@@ -838,9 +990,10 @@ public class MainActivity extends Activity implements BtLink.Listener {
 
     private void onJoinClicked() {
         if (adapter == null) { toast(S.t("bt_unsupported")); return; }
-        if (!hasBtPermissions()) {
+        if (!requireLocationIfNeeded()) return;
+        if (!hasBtPermissions(false)) {
             pendingAction = this::onJoinClicked;
-            requestBtPermissions();
+            requestBtPermissions(false);
             return;
         }
         if (!adapter.isEnabled()) {
@@ -882,7 +1035,7 @@ public class MainActivity extends Activity implements BtLink.Listener {
         col.addView(scanButton);
 
         Button back = button(S.t("back"), C_DIM, false);
-        back.setOnClickListener(v -> showMenu());
+        back.setOnClickListener(v -> { stopScanAndReceiver(); showMenu(); });
         col.addView(back);
 
         ScrollView sv = new ScrollView(this);
@@ -954,10 +1107,19 @@ public class MainActivity extends Activity implements BtLink.Listener {
         try { if (adapter.isDiscovering()) adapter.cancelDiscovery(); } catch (Exception ignored) {}
         unregisterReceiverSafely();
         if (joinStatus != null) joinStatus.setText(S.t("connecting"));
-        if (link != null) link.close();
+        closeLink();
         link = new BtLink();
-        link.setListener(this);
+        session = new LinkSession(link, false, this);
+        session.start();
         link.connect(d);
+    }
+
+    private void stopScanAndReceiver() {
+        try {
+            if (adapter != null && adapter.isDiscovering()) adapter.cancelDiscovery();
+        } catch (Exception ignored) {}
+        scanning = false;
+        unregisterReceiverSafely();
     }
 
     private void registerReceiverSafely() {
@@ -975,76 +1137,88 @@ public class MainActivity extends Activity implements BtLink.Listener {
 
     // ------------------------------------------------------------------ link callbacks
 
+    private void closeLink() {
+        if (session != null) { session.stop(); session = null; }
+        if (link != null) { link.close(); link = null; }
+    }
+
     @Override public void onConnected(String peerName) {
         toast(S.f("connected", peerName));
-        if (link != null) link.sendReliable(Protocol.HELLO);
+        if (session != null) session.sendHello();
         startGame(asHost);
-    }
-
-    @Override public void onLine(String line) {
-        if (line.startsWith("P,")) {
-            // ping: host echoes it straight back; the guest compares the payload (its own clock)
-            // against now to get the round-trip latency
-            if (asHost) {
-                if (link != null) link.send(line);
-            } else {
-                try {
-                    long sent = Protocol.decodePing(line);
-                    int rtt = (int) Math.max(0, System.currentTimeMillis() - sent);
-                    if (rtt < 5000 && gameView != null) gameView.setLatency(rtt);
-                } catch (Exception ignored) {}
-            }
-            return;
-        }
-        if (line.startsWith("HELLO")) {
-            String v = line.trim().substring(5).trim();
-            if (!Protocol.VERSION.equals(v)) {
-                toast(S.f("version_mismatch", v, Protocol.VERSION));
-                leaveGame(S.t("version_mismatch_stop"));
-            }
-            return;
-        }
-        if (!inGame || gameView == null) return;
-        if (line.startsWith("S,")) {
-            Protocol.applyState(engine, line);
-            gameView.setGuestWaiting(false);
-        } else if (line.startsWith("I,")) {
-            // guest input drives the GUEST paddle (pg / targetG), never the host's own paddle
-            try {
-                float x = Protocol.decodeInput(line);
-                float half = engine.paddleW(false) / 2f;
-                engine.targetG = GameEngine.clamp(x, half, GameEngine.W - half);
-                engine.chargeG = GameEngine.clamp(Protocol.decodeInputCharge(line), 0f, 1f);
-            } catch (Exception ignored) {}
-        } else if (Protocol.REMATCH.equals(line.trim())) {
-            engine.reset();
-            statsRecorded = false;
-            gameView.setGuestWaiting(false);
-        }
-    }
-
-    public void onMatchEnd(boolean won, int maxRally) {
-        if (statsRecorded) return;
-        statsRecorded = true;
-        int w = prefs.getInt("wins", 0), l = prefs.getInt("losses", 0);
-        int best = Math.max(prefs.getInt("bestRally", 0), maxRally);
-        int streak = won ? prefs.getInt("streak", 0) + 1 : 0;
-        prefs.edit()
-                .putInt("wins", w + (won ? 1 : 0))
-                .putInt("losses", l + (won ? 0 : 1))
-                .putInt("bestRally", best)
-                .putInt("streak", streak)
-                .apply();
     }
 
     @Override public void onDisconnected(String reason) {
         if (inGame) {
             leaveGame(reason);
+            return;
+        }
+        closeLink();
+        String tag = root.getTag() == null ? "" : root.getTag().toString();
+        if ("join".equals(tag)) {
+            // N5: stay on the device list so the user can tap the device and retry
+            if (joinStatus != null) joinStatus.setText(reason);
+            if (scanButton != null) scanButton.setText(S.t("scan"));
+            toast(reason);
         } else {
             toast(reason);
-            if (link != null) { link.close(); link = null; }
-            if (root.getTag() == null || !"menu".equals(root.getTag())) showMenu();
+            if (!"menu".equals(tag)) showMenu();
         }
+    }
+
+    @Override public void onVersionMismatch(String peerVersion) {
+        toast(S.f("version_mismatch", peerVersion, Protocol.VERSION));
+        leaveGame(S.t("version_mismatch_stop"));
+    }
+
+    @Override public void onStateLine(String line) {
+        if (!inGame || gameView == null || asHost) return;
+        gameView.onNetState(line);
+    }
+
+    @Override public void onEventsLine(String line) {
+        if (!inGame || gameView == null || asHost) return;
+        gameView.onNetEvents(line);
+    }
+
+    @Override public void onInputLine(String line) {
+        if (!inGame || gameView == null || !asHost) return;
+        gameView.onNetInput(line);
+    }
+
+    @Override public void onRematchRequest() {
+        // B8: the host only accepts a rematch once the match is over
+        if (!inGame || gameView == null || !gameView.hostCanRematch()) return;
+        gameView.hostResetMatch();
+    }
+
+    @Override public void onPeerPause(boolean paused) {
+        if (gameView == null) return;
+        gameView.setPeerPaused(paused, paused ? S.t("pause_peer") : null);
+    }
+
+    @Override public void onPeerSilent(boolean silent) {
+        if (gameView == null) return;
+        gameView.setPeerPaused(silent, silent ? S.t("pause_silent") : null);
+    }
+
+    @Override public void onLatency(int rttMs) {
+        if (gameView != null) gameView.setLatency(rttMs);
+    }
+
+    @Override public void onTimeout() {
+        if (inGame) leaveGame(S.t("bluetooth_resume_needed"));
+        else {
+            closeLink();
+            toast(S.t("bt_disconnected"));
+            if (!"menu".equals(root.getTag())) showMenu();
+        }
+    }
+
+    public void onMatchEnd(boolean won, int maxRally, boolean practice) {
+        RoundStats.Bucket b = loadBucket(practice);
+        RoundStats.record(b, won, maxRally);
+        saveBucket(practice, b);
     }
 
     // ------------------------------------------------------------------ game
@@ -1055,11 +1229,12 @@ public class MainActivity extends Activity implements BtLink.Listener {
         engine = new GameEngine();
         engine.reset();
         inGame = true;
-        statsRecorded = false;
         gameView = new GameView(this, engine, host, link, sfx, config(false));
         gameView.setOnExit(new GameView.Host() {
-            @Override public void onExitRequested() { leaveGame(""); }
-            @Override public void onMatchEnd(boolean won, int maxRally) { MainActivity.this.onMatchEnd(won, maxRally); }
+            @Override public void onExitRequested() { confirmExit(); }
+            @Override public void onMatchEnd(boolean won, int maxRally, boolean practice) {
+                MainActivity.this.onMatchEnd(won, maxRally, practice);
+            }
         });
         setScreen(gameView, "game");
         gameView.start();
@@ -1068,15 +1243,16 @@ public class MainActivity extends Activity implements BtLink.Listener {
     private void startPractice() {
         unregisterReceiverSafely();
         if (gameView != null) gameView.stop();
-        if (link != null) { link.close(); link = null; }
+        closeLink();
         engine = new GameEngine();
         engine.reset();
         inGame = true;
-        statsRecorded = false;
         gameView = new GameView(this, engine, true, null, sfx, config(true));
         gameView.setOnExit(new GameView.Host() {
-            @Override public void onExitRequested() { leaveGame(""); }
-            @Override public void onMatchEnd(boolean won, int maxRally) { MainActivity.this.onMatchEnd(won, maxRally); }
+            @Override public void onExitRequested() { confirmExit(); }
+            @Override public void onMatchEnd(boolean won, int maxRally, boolean practice) {
+                MainActivity.this.onMatchEnd(won, maxRally, practice);
+            }
         });
         setScreen(gameView, "game");
         gameView.start();
@@ -1087,14 +1263,26 @@ public class MainActivity extends Activity implements BtLink.Listener {
         c.practice = practice;
         c.sound = soundOn;
         c.vibrate = vibOn;
+        c.reduceMotion = reduceMotion;
         c.aiLevel = aiLevel;
         return c;
+    }
+
+    /** X1: leaving mid-match (Exit button or Back) asks for confirmation first. */
+    private void confirmExit() {
+        if (!inGame) return;
+        new AlertDialog.Builder(this)
+                .setTitle(S.t("exit_confirm_title"))
+                .setMessage(S.t("exit_confirm_msg"))
+                .setPositiveButton(S.t("exit_confirm_btn"), (d, w) -> leaveGame(""))
+                .setNegativeButton(S.t("continue_btn"), null)
+                .show();
     }
 
     private void leaveGame(String reason) {
         if (gameView != null) { gameView.stop(); gameView = null; }
         inGame = false;
-        if (link != null) { link.close(); link = null; }
+        closeLink();
         if (reason != null && !reason.isEmpty()) toast(reason);
         showMenu();
     }
