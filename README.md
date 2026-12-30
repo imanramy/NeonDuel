@@ -5,7 +5,8 @@
 - APK آماده: `build/NeonDuel-3.1.apk` (کپی روی دسکتاپ: `C:\Users\iman-pc\Desktop\NeonDuel-3.1.apk`)
 - پکیج: `com.hermes.duel` • نسخه ۳٫۱ (versionCode 5) • minSdk 26 (اندروید ۸+) • targetSdk 35
 - پروتکل: `ND3` — هر دو گوشی باید ۳٫۱ باشند (عدم تطابق نسخه در اتصال تشخیص داده می‌شود)
-- مخزن: `https://github.com/imanramy/NeonDuel` (برای بررسی به‌روزرسانی، مخزن و ریلیزها باید عمومی باشند)
+- مخزن: `https://github.com/imanramy/NeonDuel` (عمومی) • ریلیزها: `https://github.com/imanramy/NeonDuel/releases`
+- آخرین APK همیشه در بخش Releases همین مخزن است؛ برنامه خودش آن را پیدا و نصب می‌کند.
 
 ## نسخه ۳٫۱ — جزئیات و به‌روزرسانی
 
