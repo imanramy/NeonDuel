@@ -31,6 +31,12 @@ public class EngineTest {
         longRallyStability();
         versionCompare();
         localisation();
+        protocolNd4();
+        guestInterpolation();
+        widePaddleClamp();
+        statsAndRematch();
+        updatePolicy();
+        aiController();
         System.out.println(failures == 0 ? "ALL TESTS PASSED" : failures + " TEST(S) FAILED");
         if (failures > 0) System.exit(1);
     }
@@ -458,7 +464,7 @@ public class EngineTest {
         check("series round-trips", a.seriesH == b.seriesH && a.seriesG == b.seriesG);
         check("state field count matches the encoder", line.split(",").length == Protocol.STATE_FIELDS);
         check("ping round-trips", Protocol.decodePing(Protocol.encodePing(123456789L)) == 123456789L);
-        check("protocol version token is ND3", "HELLO " + Protocol.VERSION == Protocol.HELLO);
+        check("protocol version token is ND4", "ND4".equals(Protocol.VERSION) && ("HELLO " + Protocol.VERSION).equals(Protocol.HELLO));
 
         check("input round-trips", Math.abs(Protocol.decodeInput(Protocol.encodeInput(42.3f, 0.7f)) - 42.3f) <= 0.05f);
         check("input charge round-trips", Math.abs(Protocol.decodeInputCharge(Protocol.encodeInput(42.3f, 0.7f)) - 0.7f) <= 0.05f);
@@ -591,5 +597,183 @@ public class EngineTest {
         }
         check("60s rally stays inside the arena", minX >= 0 && maxX <= GameEngine.W && minY >= 0 && maxY <= GameEngine.H);
         check("60s rally with perfect tracking scores nothing", e.sh == 0 && e.sg == 0);
+    }
+
+    /** ND4: events line, stale tick rejection, range validation, guest-local charge, input epoch. */
+    private static void protocolNd4() {
+        GameEngine host = new GameEngine();
+        host.reset();
+        host.ballAlive = true;
+        host.bx = 40; host.by = 100; host.vx = 12; host.vy = 60;
+        host.step(1f / 60f);
+        int t0 = host.tick;
+
+        String line = Protocol.encodeState(host, 3, 1);
+        GameEngine guest = new GameEngine();
+        guest.reset();
+        guest.chargeG = 0.6f;
+        guest.targetG = 77f;
+        Protocol.StateMeta meta = new Protocol.StateMeta();
+        meta.tick = t0;
+        meta.matchSeq = 3;
+        meta.guestSmashSeq = 1;
+        meta.keepLocalCharge = true;
+        check("ND4 state line parses with metadata", Protocol.applyState(guest, line, meta));
+        check("ND4 guest keeps its own local charge and target",
+                guest.chargeG == 0.6f && guest.targetG == 77f);
+        check("ND4 match sequence is stored", guest.netMatchSeq == 3);
+
+        // stale packet (an older tick) must be rejected
+        host.step(1f / 60f);
+        String newer = Protocol.encodeState(host, 3, 1);
+        Protocol.StateMeta mNew = new Protocol.StateMeta();
+        mNew.tick = host.tick; mNew.matchSeq = 3; mNew.keepLocalCharge = true;
+        check("ND4 newer tick is accepted", Protocol.applyState(guest, newer, mNew));
+        Protocol.StateMeta mOld = new Protocol.StateMeta();
+        mOld.tick = t0; mOld.matchSeq = 3; mOld.keepLocalCharge = true;
+        check("ND4 stale tick is rejected", !Protocol.applyState(guest, line, mOld));
+
+        // out-of-range values are rejected
+        String[] f = line.split(",");
+        f[1] = "9999";
+        check("ND4 out-of-range ball position is rejected",
+                !Protocol.applyState(guest, String.join(",", f), meta));
+        check("ND4 truncated state is rejected", !Protocol.applyState(guest, "S,1,2,3", meta));
+
+        // events line round-trip
+        Protocol.NetEvents ev = new Protocol.NetEvents();
+        ev.evSeq = 7; ev.tick = t0; ev.ev = Protocol.EV_PADDLE | Protocol.EV_SMASH;
+        ev.paddleOwner = 1; ev.shieldOwner = 0; ev.smashOwner = 1; ev.scorer = 0;
+        Protocol.NetEvents out = new Protocol.NetEvents();
+        check("ND4 events line round-trips", Protocol.parseEvents(Protocol.encodeEvents(ev), out)
+                && out.evSeq == 7 && out.tick == t0 && out.ev == (Protocol.EV_PADDLE | Protocol.EV_SMASH)
+                && out.paddleOwner == 1 && out.smashOwner == 1);
+        check("ND4 malformed events line is rejected", !Protocol.parseEvents("V,1,2", new Protocol.NetEvents())
+                && !Protocol.parseEvents("S,1,2,3", new Protocol.NetEvents()));
+
+        // input epoch (guest smash sequence) round-trips; legacy input defaults to epoch 0
+        String in = Protocol.encodeInput(42.3f, 0.7f, 3);
+        check("ND4 input carries the smash epoch", Protocol.decodeInputEpoch(in) == 3
+                && Math.abs(Protocol.decodeInput(in) - 42.3f) <= 0.05f
+                && Math.abs(Protocol.decodeInputCharge(in) - 0.7f) <= 0.05f);
+        check("ND4 legacy input has epoch 0", Protocol.decodeInputEpoch("I,315") == 0);
+        check("ND4 ping and echo round-trip",
+                Protocol.decodePing(Protocol.encodePing(1234L)) == 1234L
+                        && Protocol.decodeEcho(Protocol.encodeEcho(4321L)) == 4321L);
+    }
+
+    /** N6: guest ball is interpolated toward snapshots and reflects off the side walls. */
+    private static void guestInterpolation() {
+        GameEngine host = new GameEngine();
+        host.reset();
+        host.ballAlive = true;
+        host.bx = 54; host.by = 80; host.vx = 0; host.vy = 0;
+        GameEngine guest = new GameEngine();
+        guest.reset();
+        guest.ballAlive = true;
+        guest.bx = 50; guest.by = 80; guest.vx = 0; guest.vy = 0;
+        Protocol.StateMeta meta = new Protocol.StateMeta();
+        meta.tick = 0; meta.matchSeq = 0; meta.keepLocalCharge = true;
+        Protocol.applyState(guest, Protocol.encodeState(host, 0, 0), meta);
+        check("snapshot becomes the interpolation target instead of snapping",
+                Math.abs(guest.targetBx - 54f) < 0.01f && Math.abs(guest.bx - 50f) < 0.01f);
+        guest.stepGuestView(1f / 60f);
+        float first = guest.bx;
+        for (int i = 0; i < 40; i++) guest.stepGuestView(1f / 60f);
+        check("ball glides from the old position to the snapshot (" + first + ")",
+                first > 50f && first < 54f && Math.abs(guest.bx - 54f) < 0.2f);
+
+        // extrapolation reflects off the wall instead of sticking to it
+        GameEngine g = new GameEngine();
+        g.reset();
+        g.ballAlive = true;
+        g.bx = 1.5f; g.by = 80; g.vx = -80; g.vy = 0;
+        for (int i = 0; i < 30; i++) g.stepGuestView(1f / 60f);
+        check("guest ball reflects off the side wall (vx " + g.vx + ")", g.vx > 0 && g.bx >= GameEngine.BALL_R - 0.01f);
+    }
+
+    /** X12: a paddle that widens near a wall must stay inside the arena. */
+    private static void widePaddleClamp() {
+        GameEngine e = new GameEngine();
+        e.reset();
+        e.wideH = 5f;
+        e.ph = 98f;
+        e.targetH = 98f;
+        e.step(1f / 60f);
+        float half = e.paddleW(true) / 2f;
+        check("wide paddle stays inside the arena", e.ph <= GameEngine.W - half + 0.01f
+                && e.targetH <= GameEngine.W - half + 0.01f);
+    }
+
+    /** B2 / B8 / X6: three matches record three results; rematch is only valid after a match. */
+    private static void statsAndRematch() {
+        RoundStats.Bucket b = RoundStats.empty();
+        RoundStats.record(b, true, 5);
+        RoundStats.record(b, false, 9);
+        RoundStats.record(b, true, 3);
+        check("three consecutive matches record three results",
+                b.wins == 2 && b.losses == 1 && b.bestRally == 9 && b.streak == 1);
+        RoundStats.Bucket p = RoundStats.empty();
+        RoundStats.record(p, false, 2);
+        check("practice stats live in their own bucket", b.wins == 2 && p.wins == 0 && p.losses == 1);
+
+        GameEngine e = new GameEngine();
+        e.reset();
+        check("rematch is refused while a match is running", !e.canRematch());
+        e.winner = 1;
+        check("rematch is accepted once the match is over", e.canRematch());
+    }
+
+    /** U2 / U3 / T1: digest is mandatory and must match; versionCode must strictly increase. */
+    private static void updatePolicy() {
+        java.io.File tmp = null;
+        try {
+            tmp = java.io.File.createTempFile("neonduel-test", ".apk");
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(tmp)) {
+                o.write("hello".getBytes("UTF-8"));
+            }
+            String good = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+            String bad = "sha256:" + "0".repeat(64);
+            check("update digest must be sha256:<64 hex>", UpdatePolicy.hasUsableDigest(good)
+                    && !UpdatePolicy.hasUsableDigest(null) && !UpdatePolicy.hasUsableDigest("md5:abc")
+                    && !UpdatePolicy.hasUsableDigest("sha256:xyz"));
+            check("matching digest is accepted", UpdatePolicy.digestMatches(tmp, good));
+            check("wrong digest is rejected", !UpdatePolicy.digestMatches(tmp, bad));
+            check("missing digest is rejected (no auto-install)", !UpdatePolicy.digestMatches(tmp, null));
+            check("update versionCode must be strictly newer", UpdatePolicy.acceptsVersionCode(7, 6)
+                    && !UpdatePolicy.acceptsVersionCode(6, 6) && !UpdatePolicy.acceptsVersionCode(5, 6));
+            check("update version compare uses versionName", UpdatePolicy.isNewer("3.3", "3.2")
+                    && !UpdatePolicy.isNewer("3.2", "3.2"));
+        } catch (Exception ex) {
+            check("update policy test ran (" + ex + ")", false);
+        } finally {
+            if (tmp != null) tmp.delete();
+        }
+    }
+
+    /** X11: the practice AI moves using the real frame delta and charges when it may. */
+    private static void aiController() {
+        GameEngine a = new GameEngine();
+        a.reset();
+        a.ballAlive = true; a.bx = 90; a.by = 60; a.vx = 0; a.vy = -50;
+        AiController ai = new AiController(new java.util.Random(1));
+        ai.update(a, 1f / 60f, 1, 1_000_000_000L);
+        float move60 = a.targetG - 50f;
+
+        GameEngine b = new GameEngine();
+        b.reset();
+        b.ballAlive = true; b.bx = 90; b.by = 60; b.vx = 0; b.vy = -50;
+        AiController ai2 = new AiController(new java.util.Random(1));
+        ai2.update(b, 1f / 30f, 1, 1_000_000_000L);
+        float move30 = b.targetG - 50f;
+        check("AI movement scales with the real frame delta (" + move60 + " / " + move30 + ")",
+                move60 > 0 && Math.abs(move30 - 2f * move60) < 0.05f);
+
+        long t = 1_000_000_000L;
+        for (int i = 0; i < 50; i++) {
+            t += 16_666_667L;
+            ai.update(a, 1f / 60f, 2, t);
+        }
+        check("AI charges when the ball approaches", a.chargeG > 0.4f);
     }
 }

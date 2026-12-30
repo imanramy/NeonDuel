@@ -71,6 +71,12 @@ public class GameEngine {
     public float goalFlash = 0;   // 1 -> 0 flash on the side that conceded
     public int goalFlashSide = 0; // 1 host conceded, 2 guest conceded
 
+    // network bookkeeping (ND4) — not part of the visible game state
+    public int tick = 0;          // host frame counter, incremented on every step()
+    public int netTick = 0;       // last tick accepted on the guest
+    public int netMatchSeq = 0;   // last match sequence accepted on the guest
+    public float targetBx = W / 2, targetBy = H / 2;   // guest authoritative ball target (interpolated)
+
     // one-frame events (for sound / vibration / particles)
     public boolean evWall, evPaddle, evScore, evPower, evWin, evShield, evSmash, evBumper, evOverdrive;
     public int evPaddleOwner, evScorer, evShieldOwner, evSmashOwner;
@@ -96,6 +102,12 @@ public class GameEngine {
         serveDir = 1;
         goalFlash = 0; goalFlashSide = 0;
         bx = W / 2; by = H / 2; vx = 0; vy = 0;
+        targetBx = W / 2; targetBy = H / 2;
+    }
+
+    /** A rematch may only start once the current match has ended. */
+    public boolean canRematch() {
+        return winner != 0;
     }
 
     public float paddleW(boolean host) {
@@ -126,6 +138,7 @@ public class GameEngine {
     public void step(float dt) {
         evWall = evPaddle = evScore = evPower = evWin = evShield = evSmash = evBumper = evOverdrive = false;
         if (!(dt > 0f)) return;   // guards dt == 0 (division by zero in pvh/pvg) and NaN
+        tick++;
         if (winner != 0) {
             if (goalFlash > 0) goalFlash = Math.max(0, goalFlash - dt * 1.2f);
             return;
@@ -148,6 +161,14 @@ public class GameEngine {
         slow = Math.max(0, slow - dt);
         hot = Math.max(0, hot - dt);
         if (goalFlash > 0) goalFlash = Math.max(0, goalFlash - dt * 1.6f);
+
+        // a paddle that just grew (wide power-up) must stay inside the arena
+        float hHalf = paddleW(true) / 2f;
+        float gHalf = paddleW(false) / 2f;
+        targetH = clamp(targetH, hHalf, W - hHalf);
+        ph = clamp(ph, hHalf, W - hHalf);
+        targetG = clamp(targetG, gHalf, W - gHalf);
+        pg = clamp(pg, gHalf, W - gHalf);
 
         if (!ballAlive) {
             serveTimer -= dt;
@@ -195,12 +216,22 @@ public class GameEngine {
             float m = ballSlowMul();
             bx += vx * m * dt;
             by += vy * m * dt;
-            if (bx < BALL_R) bx = BALL_R;
-            if (bx > W - BALL_R) bx = W - BALL_R;
+            // reflect off the side walls while extrapolating so the guest ball does not stick to them
+            if (bx < BALL_R) { bx = BALL_R; vx = Math.abs(vx); }
+            if (bx > W - BALL_R) { bx = W - BALL_R; vx = -Math.abs(vx); }
             if (by < 0) by = 0;
             if (by > H) by = H;
+            // ease toward the last authoritative snapshot instead of snapping to it
+            float k = dt > 0f ? Math.min(1f, dt * 12f) : 0f;
+            bx += (targetBx - bx) * k;
+            by += (targetBy - by) * k;
         }
         float spG = PADDLE_SPEED * (freezeG > 0 ? 0.42f : 1f);
+        float gHalf = paddleW(false) / 2f;
+        float hHalf = paddleW(true) / 2f;
+        targetG = clamp(targetG, gHalf, W - gHalf);
+        pg = clamp(pg, gHalf, W - gHalf);
+        ph = clamp(ph, hHalf, W - hHalf);
         pg = approach(pg, targetG, spG * dt);
         ph = approach(ph, targetH, PADDLE_SPEED * dt);
         if (goalFlash > 0) goalFlash = Math.max(0, goalFlash - dt * 1.6f);
