@@ -35,6 +35,8 @@ public final class AiController {
 
     public float charge() { return charge; }
 
+    public void clearCharge() { charge = 0f; }
+
     /** Moves the guest paddle target and updates the AI charge. Call once per frame on the host. */
     public void update(GameEngine e, float dt, int level, long nowNs) {
         if (dt <= 0f) return;

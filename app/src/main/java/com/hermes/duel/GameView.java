@@ -8,26 +8,26 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Typeface;
-import android.os.Handler;
-import android.os.Looper;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.view.Choreographer;
 import android.view.MotionEvent;
 import android.view.View;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Random;
 
 /**
- * Canvas renderer + input + loop. Host runs the authoritative simulation and broadcasts state;
- * guest only sends input and extrapolates what it receives.
+ * Canvas renderer + input + frame loop. Host runs the authoritative simulation, emits game events
+ * on the reliable queue and broadcasts state (latest-only); guest sends input and interpolates the
+ * received snapshots. AI opponent logic lives in {@link AiController}.
  */
 public class GameView extends View {
 
     public interface Host {
         void onExitRequested();
-        void onMatchEnd(boolean won, int maxRally);
+        void onMatchEnd(boolean won, int maxRally, boolean practice);
     }
 
     /** Runtime options handed over by the activity. */
@@ -35,22 +35,27 @@ public class GameView extends View {
         public boolean practice = false;
         public boolean sound = true;
         public boolean vibrate = true;
+        public boolean reduceMotion = false;
         public int aiLevel = 1;   // 0 easy, 1 normal, 2 hard
     }
 
     private static final float FIXED = 1f / 60f;
-    private static final long SEND_NS = 33_000_000L;
-    private static final long PING_NS = 1_000_000_000L;
+    private static final long SEND_STATE_NS = 33_000_000L;
+    private static final long INPUT_FAST_NS = 33_000_000L;
+    private static final long INPUT_HEARTBEAT_NS = 250_000_000L;
     private static final long STILL_NS = 110_000_000L;   // finger must rest this long to charge
+    private static final long REMATCH_GUARD_NS = 1_000_000_000L;   // ignore taps ~1s after match end
+    private static final float RESUME_COUNTDOWN = 3f;
 
     private final GameEngine e;
     private final boolean host;
     private final Config cfg;
     private final BtLink link;
     private final Sfx sfx;
-    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final AiController ai = new AiController();
     private final Random rnd = new Random();
     private final Vibrator vib;
+    private final Choreographer choreographer;
 
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -60,11 +65,16 @@ public class GameView extends View {
     private final RectF exitRect = new RectF();
     private final Path path = new Path();
 
-    private final ArrayDeque<float[]> trail = new ArrayDeque<>();
+    // trail as a fixed ring buffer (no per-frame allocation)
+    private static final int TRAIL_MAX = 12;
+    private final float[] trailX = new float[TRAIL_MAX];
+    private final float[] trailY = new float[TRAIL_MAX];
+    private int trailCount = 0, trailHead = 0;
+
     private final ArrayList<Particle> particles = new ArrayList<>();
     private final ArrayList<Popup> popups = new ArrayList<>();
 
-    private long lastNs, lastSendNs, lastInputNs, lastPingNs;
+    private long lastNs, lastStateSendNs, lastInputSendNs;
     private float acc;
     private float shake;
     private float scale, ox, oy;
@@ -73,23 +83,44 @@ public class GameView extends View {
     private boolean guestWaiting = false;
     private boolean prevAlive = false;
     private int lastWinner = 0;
+    private long winnerAtNs = 0;
     private float goFlash = 0f;
     private float scorePop = 0f;
     private int latencyMs = -1;
+    private long latencyAtNs = 0;
     private int exitPad;
+
+    // pause / resume state (N4)
+    private boolean waiting = false;
+    private String waitMsg = null;
+    private float countdown = 0f;
 
     // charge
     private float localCharge = 0f;
-    private float aiCharge = 0f;
     private boolean fingerDown = false;
     private long lastMoveNs = 0;
     private float lastTouchX = -999f;
     private boolean chargeReadyPlayed = false;
 
-    // derived-event trackers (work for host and guest alike)
-    private float prevHot = 0f;
-    private int prevRally = 0;
+    // networking (ND4)
+    private int matchSeq = 0;
+    private int guestSmashSeq = 0;
+    private int evSeq = 0;
+    private int lastEvSeq = -1;
+    private int outEv, outPaddleOwner, outShieldOwner, outSmashOwner, outScorer;
+    private int localEpoch = 0;
+    private float lastSentX = -999f, lastSentCharge = -1f;
+    private int lastSentEpoch = -1;
+    private final Protocol.StateMeta metaIn = new Protocol.StateMeta();
+    private final Protocol.NetEvents evIn = new Protocol.NetEvents();
+
+    // derived trackers (popups)
     private int prevMaxScore = 0;
+
+    // HUD string caches (avoid per-frame formatting)
+    private int cacheMyScore = -1, cacheOppScore = -1, cacheSeriesMy = -1, cacheSeriesOpp = -1;
+    private int cacheRally = -1, cacheLatency = -2, cacheCountdown = -1;
+    private String strMyScore = "", strOppScore = "", strSeries = "", strRally = "", strLatency = "", strReady = "";
 
     private static final int C_BG = 0xFF06070D;
     private static final int C_HOST = 0xFF35F0FF;
@@ -101,6 +132,10 @@ public class GameView extends View {
     private static final int C_SLOW = 0xFFB388FF;
     private static final int C_DANGER = 0xFFFF5A5A;
     private static final int C_SMASH = 0xFFFF8A3D;
+
+    // sound ids
+    private static final int S_HIT = 0, S_WALL = 1, S_POWER = 2, S_SHIELD = 3, S_SCORE = 4,
+            S_WIN = 5, S_SMASH = 6, S_OVERDRIVE = 7, S_READY = 8, S_MATCHPOINT = 9, S_LOSE = 10;
 
     private static class Particle {
         float x, y, vx, vy, life, max, r;
@@ -125,6 +160,7 @@ public class GameView extends View {
         this.link = link;
         this.sfx = sfx;
         this.vib = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+        this.choreographer = Choreographer.getInstance();
         this.exitPad = Math.round(16 * ctx.getResources().getDisplayMetrics().density);
         tp.setTypeface(bold);
         tp.setTextAlign(Paint.Align.CENTER);
@@ -135,56 +171,259 @@ public class GameView extends View {
     public void setOnExit(Host h) { this.onExit = h; }
     private Host onExit;
 
-    public void setLatency(int ms) { this.latencyMs = ms; }
+    public void setLatency(int ms) {
+        this.latencyMs = ms;
+        this.latencyAtNs = System.nanoTime();
+    }
 
     public void setGuestWaiting(boolean v) { this.guestWaiting = v; }
 
+    // ------------------------------------------------------------------ lifecycle
+
     public void start() {
-        // onResume() calls start() again after a permission/install dialog; without this guard a
-        // second loop runnable was posted and the game stepped at double speed
+        // onResume() calls start() again after a dialog; without this guard a second frame
+        // callback was posted and the game stepped at double speed
         if (running) return;
         running = true;
         lastNs = System.nanoTime();
-        handler.post(loop);
+        choreographer.postFrameCallback(frame);
     }
 
     public void stop() {
         running = false;
-        handler.removeCallbacks(loop);
+        choreographer.removeFrameCallback(frame);
     }
 
-    private final Runnable loop = new Runnable() {
-        @Override public void run() {
+    /** The activity went to the background: the match freezes until it comes back. */
+    public void onHostPaused() {
+        stop();
+        waiting = true;
+        waitMsg = null;
+        countdown = 0f;
+    }
+
+    /** The activity is foreground again: hold the match for a short countdown before continuing. */
+    public void onHostResumed() {
+        waiting = true;
+        waitMsg = null;
+        countdown = RESUME_COUNTDOWN;
+        start();
+    }
+
+    /** Peer paused/resumed (or went silent): freeze now, resume with a countdown. */
+    public void setPeerPaused(boolean paused, String message) {
+        if (paused) {
+            waiting = true;
+            waitMsg = message == null ? S.t("pause_peer") : message;
+            countdown = 0f;
+        } else if (waiting) {
+            waitMsg = null;
+            countdown = RESUME_COUNTDOWN;
+        }
+    }
+
+    // ------------------------------------------------------------------ network input (guest)
+
+    /** Applies a host snapshot. Returns false when the line was rejected (stale/invalid). */
+    public boolean onNetState(String line) {
+        metaIn.keepLocalCharge = true;
+        metaIn.tick = -1;
+        // parse tick/matchSeq/guestSmashSeq after apply via a second pass
+        if (!Protocol.applyState(e, line, metaIn)) return false;
+        String[] f = line.split(",");
+        if (f.length >= Protocol.STATE_FIELDS) {
+            try {
+                metaIn.tick = Integer.parseInt(f[34]);
+                metaIn.matchSeq = Integer.parseInt(f[35]);
+                metaIn.guestSmashSeq = Integer.parseInt(f[36]);
+            } catch (NumberFormatException ignored) {}
+        }
+        // matchSeq changed -> host started a new match; reset local match visuals
+        if (metaIn.matchSeq >= 0 && metaIn.matchSeq != matchSeq) {
+            matchSeq = metaIn.matchSeq;
+            resetVisualMatchState();
+        }
+        if (metaIn.guestSmashSeq > guestSmashSeq) {
+            // our smash was accepted by the host: drop our charge and advance the epoch so any
+            // input already in flight cannot re-arm it
+            guestSmashSeq = metaIn.guestSmashSeq;
+            localEpoch = guestSmashSeq;
+            localCharge = 0f;
+            chargeReadyPlayed = false;
+        }
+        gameViewLastRxNs = System.nanoTime();
+        return true;
+    }
+
+    private long gameViewLastRxNs = 0;
+
+    /** Applies a reliable event line from the host exactly once (B3). */
+    public void onNetEvents(String line) {
+        if (!Protocol.parseEvents(line, evIn)) return;
+        if (evIn.evSeq <= lastEvSeq) return;
+        lastEvSeq = evIn.evSeq;
+        int ev = evIn.ev;
+        if ((ev & Protocol.EV_PADDLE) != 0) {
+            play(S_HIT);
+            buzz(18);
+            shake = Math.max(shake, 3.5f);
+            burst(e.bx, e.by, evIn.paddleOwner == 1 ? C_HOST : C_GUEST, 12, 60f);
+        }
+        if ((ev & Protocol.EV_WALL) != 0) {
+            play(S_WALL);
+            burst(e.bx, e.by, 0xFFB9C6FF, 5, 35f);
+        }
+        if ((ev & Protocol.EV_SHIELD) != 0) {
+            play(S_SHIELD);
+            buzz(28);
+            shake = Math.max(shake, 6f);
+            burst(e.bx, e.by, C_WALL, 18, 70f);
+        }
+        if ((ev & Protocol.EV_BUMPER) != 0) {
+            play(S_OVERDRIVE);
+            shake = Math.max(shake, 5f);
+            burst(e.bx, e.by, C_DANGER, 14, 80f);
+        }
+        if ((ev & Protocol.EV_POWER) != 0) {
+            play(S_POWER);
+            buzz(30);
+            burst(e.pwX, e.pwY, C_WIDE, 18, 70f);
+        }
+        if ((ev & Protocol.EV_SCORE) != 0) {
+            play(S_SCORE);
+            buzz(60);
+            shake = 9f;
+            scorePop = 1f;
+            burst(e.bx, e.by, evIn.scorer == 1 ? C_HOST : C_GUEST, 26, 95f);
+        }
+        if ((ev & Protocol.EV_SMASH) != 0) {
+            play(S_SMASH);
+            buzz(40);
+            shake = Math.max(shake, 8f);
+            burst(e.bx, e.by, C_SMASH, 22, 110f);
+            addPopup(S.t("g_smash"), e.bx, e.by - 6f, C_SMASH, 1.35f);
+        }
+        if ((ev & Protocol.EV_OVERDRIVE) != 0) {
+            play(S_OVERDRIVE);
+            buzz(50);
+            shake = Math.max(shake, 7f);
+            addPopup(S.t("g_overdrive"), GameEngine.W / 2f, GameEngine.H / 2f - 16f, C_DANGER, 1.5f);
+        }
+        if ((ev & Protocol.EV_WIN) != 0) {
+            play(e.winner != 0 && (e.winner == 1) == host ? S_WIN : S_LOSE);
+            buzz(140);
+            shake = 14f;
+        }
+    }
+
+    /** Host: starts a new match (after a rematch request / tap). */
+    public void hostResetMatch() {
+        if (!host) return;
+        e.reset();
+        matchSeq++;
+        guestSmashSeq = 0;
+        resetVisualMatchState();
+        lastStateSendNs = 0;
+        localEpoch = 0;
+    }
+
+    /** Host: accepts a valid rematch request from the guest. */
+    public boolean hostCanRematch() {
+        return host && !cfg.practice && e.canRematch();
+    }
+
+    /** Host: applies a guest input line "I,x,charge,epoch"; stale epochs cannot re-arm a charge. */
+    public void onNetInput(String line) {
+        if (!host) return;
+        try {
+            float x = Protocol.decodeInput(line);
+            float half = e.paddleW(false) / 2f;
+            e.targetG = GameEngine.clamp(x, half, GameEngine.W - half);
+            int epoch = Protocol.decodeInputEpoch(line);
+            if (epoch >= 0 && epoch >= guestSmashSeq) {
+                e.chargeG = GameEngine.clamp(Protocol.decodeInputCharge(line), 0f, 1f);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /** Shared reset of all per-match view state (charges, trail, particles, popups, trackers). */
+    public void resetVisualMatchState() {
+        trailCount = 0; trailHead = 0;
+        particles.clear();
+        popups.clear();
+        localCharge = 0f;
+        chargeReadyPlayed = false;
+        fingerDown = false;
+        activePointer = -1;
+        acc = 0f;
+        shake = 0f;
+        goFlash = 0f;
+        scorePop = 0f;
+        prevMaxScore = 0;
+        lastWinner = 0;
+        winnerAtNs = 0;
+        guestWaiting = false;
+        ai.reset();
+        outEv = 0;
+        lastSentX = -999f; lastSentCharge = -1f; lastSentEpoch = -1;
+    }
+
+    // ------------------------------------------------------------------ frame loop
+
+    private final Choreographer.FrameCallback frame = new Choreographer.FrameCallback() {
+        @Override public void doFrame(long frameTimeNanos) {
             if (!running) return;
             long now = System.nanoTime();
             float dt = (now - lastNs) / 1e9f;
             lastNs = now;
             if (dt > 0.05f) dt = 0.05f;
             if (dt < 0f) dt = 0f;
-
-            if (host) stepHost(now, dt);
-            else stepGuest(now, dt);
-
-            detectDerivedEvents();
-
-            if (goFlash > 0) goFlash = Math.max(0, goFlash - dt);
-            if (scorePop > 0) scorePop = Math.max(0, scorePop - dt * 3.2f);
-            updateParticles(dt);
-            updatePopups(dt);
-            if (shake > 0) shake = Math.max(0, shake - dt * 40f);
-
-            // match just ended -> report the result once (stats)
-            if (e.winner != 0 && lastWinner == 0) {
-                lastWinner = e.winner;
-                if (onExit != null) onExit.onMatchEnd((e.winner == 1) == host, e.maxRally);
-            } else if (e.winner == 0) {
-                lastWinner = 0;
-            }
-
-            invalidate();
-            handler.postDelayed(this, 15);
+            tick(now, dt);
+            if (running) choreographer.postFrameCallback(this);
         }
     };
+
+    private void tick(long now, float dt) {
+        // pause overlay: no stepping until the countdown ends
+        if (waiting) {
+            if (countdown > 0f) {
+                countdown = Math.max(0f, countdown - dt);
+                if (countdown <= 0f) {
+                    waiting = false;
+                    waitMsg = null;
+                    acc = 0f;
+                    lastInputSendNs = 0;
+                    lastStateSendNs = 0;
+                    fingerDown = false;
+                    activePointer = -1;
+                }
+            }
+            updateParticles(dt);
+            updatePopups(dt);
+            invalidate();
+            return;
+        }
+
+        if (host) stepHost(now, dt);
+        else stepGuest(now, dt);
+
+        if (goFlash > 0) goFlash = Math.max(0, goFlash - dt);
+        if (scorePop > 0) scorePop = Math.max(0, scorePop - dt * 3.2f);
+        updateParticles(dt);
+        updatePopups(dt);
+        if (shake > 0) shake = Math.max(0, shake - dt * 40f);
+
+        // match just ended -> report the result once per match (stats)
+        if (e.winner != 0 && lastWinner == 0) {
+            lastWinner = e.winner;
+            winnerAtNs = now;
+            if (onExit != null) onExit.onMatchEnd((e.winner == 1) == host, e.maxRally, cfg.practice);
+        } else if (e.winner == 0) {
+            lastWinner = 0;
+        }
+
+        invalidate();
+    }
 
     // ---------------------------------------------------------------- charge
 
@@ -198,7 +437,7 @@ public class GameView extends View {
 
         if (localCharge >= GameEngine.SMASH_MIN && !chargeReadyPlayed) {
             chargeReadyPlayed = true;
-            play(8);
+            play(S_READY);
             buzz(10);
         } else if (localCharge < GameEngine.SMASH_MIN - 0.05f) {
             chargeReadyPlayed = false;
@@ -206,14 +445,7 @@ public class GameView extends View {
 
         if (host) {
             e.chargeH = localCharge;
-            if (cfg.practice) {
-                // AI charge: only when the ball is coming and the difficulty allows it
-                boolean want = e.ballAlive && e.vy < 0 && e.by > 40f && cfg.aiLevel >= 1
-                        && (cfg.aiLevel == 2 || (e.rally % 2 == 0));
-                if (want) aiCharge = Math.min(1f, aiCharge + dt / GameEngine.CHARGE_TIME);
-                else aiCharge = Math.max(0f, aiCharge - dt * 1.6f);
-                e.chargeG = aiCharge;
-            }
+            if (cfg.practice) ai.update(e, dt, cfg.aiLevel, now);
         } else {
             e.chargeG = localCharge;
         }
@@ -222,163 +454,178 @@ public class GameView extends View {
     // ---------------------------------------------------------------- stepping
 
     private void stepHost(long now, float dt) {
-        if (cfg.practice) stepAi(now);
         updateLocalCharge(now, dt);
         acc += dt;
         int guard = 0;
         while (acc >= FIXED && guard++ < 4) {
             e.step(FIXED);
             acc -= FIXED;
-            consumeEvents();
+            consumeEngineEvents();
         }
-        if (e.evSmash) {
-            if (e.evSmashOwner == 1) localCharge = 0f; else aiCharge = 0f;
-            if (host) e.chargeH = localCharge;
+        if (e.ballAlive && !prevAlive) {
+            goFlash = 0.55f;
+            play(S_READY);
         }
-        if (e.ballAlive && !prevAlive) goFlash = 0.55f;
         prevAlive = e.ballAlive;
 
-        if (!cfg.practice && now - lastSendNs >= SEND_NS) {
-            lastSendNs = now;
-            if (link != null) link.send(Protocol.encodeState(e));
+        if (!cfg.practice && link != null) {
+            // reliable event line (never dropped) whenever something happened
+            if (outEv != 0) {
+                Protocol.NetEvents ev = new Protocol.NetEvents();
+                ev.evSeq = evSeq++;
+                ev.tick = e.tick;
+                ev.ev = outEv;
+                ev.paddleOwner = outPaddleOwner;
+                ev.shieldOwner = outShieldOwner;
+                ev.smashOwner = outSmashOwner;
+                ev.scorer = outScorer;
+                link.sendReliable(Protocol.encodeEvents(ev));
+                outEv = 0;
+            }
+            // latest-only state at ~30 Hz
+            if (now - lastStateSendNs >= SEND_STATE_NS) {
+                lastStateSendNs = now;
+                link.offerLatest(Protocol.encodeState(e, matchSeq, guestSmashSeq));
+            }
         }
     }
 
     private void stepGuest(long now, float dt) {
-        // the host zeroes our charge when our paddle lands a smash
-        if (e.lastHitter == 2 && e.hot > 0f && e.chargeG < 0.05f && localCharge > 0.3f) {
-            localCharge = 0f;
-            chargeReadyPlayed = false;
-        }
         updateLocalCharge(now, dt);
         e.stepGuestView(dt);
-        if (e.ballAlive && !prevAlive) goFlash = 0.55f;
+        if (e.ballAlive && !prevAlive) {
+            goFlash = 0.55f;
+            play(S_READY);
+        }
         prevAlive = e.ballAlive;
+        detectDerivedPopups();
 
         if (link != null) {
-            // keep-alive: re-send the paddle target even while the finger is still, so the host's
-            // mirror heals after a dropped frame or a host-side rematch reset
-            if (now - lastInputNs > 250_000_000L) {
-                lastInputNs = now;
-                link.send(Protocol.encodeInput(e.targetG, localCharge));
-            }
-            if (now - lastPingNs > PING_NS) {
-                lastPingNs = now;
-                link.send(Protocol.encodePing(System.currentTimeMillis()));
+            // input: keyboard-fast when position/charge changes, heartbeat every 250 ms otherwise
+            boolean changed = Math.abs(e.targetG - lastSentX) > 0.05f
+                    || Math.abs(localCharge - lastSentCharge) > 0.02f
+                    || localEpoch != lastSentEpoch;
+            boolean fast = changed && now - lastInputSendNs >= INPUT_FAST_NS;
+            boolean heartbeat = now - lastInputSendNs >= INPUT_HEARTBEAT_NS;
+            if (fast || heartbeat) {
+                lastInputSendNs = now;
+                lastSentX = e.targetG;
+                lastSentCharge = localCharge;
+                lastSentEpoch = localEpoch;
+                link.offerLatest(Protocol.encodeInput(e.targetG, localCharge, localEpoch));
             }
         }
     }
-
-    /** Solo practice opponent: tracks the ball with human-ish reaction lag and error. */
-    private void stepAi(long now) {
-        final long[] think = {260_000_000L, 170_000_000L, 100_000_000L};
-        final float[] err = {34f, 22f, 10f};
-        final float[] spd = {0.55f, 0.72f, 0.95f};
-        final float[] lead = {0f, 4f, 8f};
-        int lv = Math.max(0, Math.min(2, cfg.aiLevel));
-
-        if (now - aiThinkNs > think[lv]) {
-            aiThinkNs = now;
-            aiError = (rnd.nextFloat() - 0.5f) * err[lv];
-            float l = e.vy < 0 ? lead[lv] : 0f;
-            aiTargetX = GameEngine.clamp(e.bx + aiError + l, 12f, GameEngine.W - 12f);
-        }
-        float dt = 1f / 60f;
-        e.targetG = GameEngine.approach(e.targetG, aiTargetX, GameEngine.PADDLE_SPEED * spd[lv] * dt);
-    }
-
-    private long aiThinkNs;
-    private float aiTargetX = GameEngine.W / 2f;
-    private float aiError;
 
     // ---------------------------------------------------------------- events
 
-    private void consumeEvents() {
+    private void consumeEngineEvents() {
         if (e.evPaddle) {
-            play(0);
+            play(S_HIT);
             buzz(18);
             shake = Math.max(shake, 3.5f);
             burst(e.bx, e.by, e.evPaddleOwner == 1 ? C_HOST : C_GUEST, 12, 60f);
+            outEv |= Protocol.EV_PADDLE;
+            outPaddleOwner = e.evPaddleOwner;
         }
         if (e.evShield) {
-            play(3);
+            play(S_SHIELD);
             buzz(28);
             shake = Math.max(shake, 6f);
             burst(e.bx, e.by, C_WALL, 18, 70f);
+            outEv |= Protocol.EV_SHIELD;
+            outShieldOwner = e.evShieldOwner;
         }
         if (e.evBumper) {
-            play(7);
+            play(S_OVERDRIVE);
             shake = Math.max(shake, 5f);
             burst(e.bx, e.by, C_DANGER, 14, 80f);
+            outEv |= Protocol.EV_BUMPER;
         }
         if (e.evWall) {
-            play(1);
+            play(S_WALL);
             burst(e.bx, e.by, 0xFFB9C6FF, 5, 35f);
+            outEv |= Protocol.EV_WALL;
         }
         if (e.evPower) {
-            play(2);
+            play(S_POWER);
             buzz(30);
             burst(e.pwX, e.pwY, C_WIDE, 18, 70f);
+            outEv |= Protocol.EV_POWER;
         }
         if (e.evScore) {
-            play(4);
+            play(S_SCORE);
             buzz(60);
             shake = 9f;
             scorePop = 1f;
             burst(e.bx, e.by, e.evScorer == 1 ? C_HOST : C_GUEST, 26, 95f);
+            outEv |= Protocol.EV_SCORE;
+            outScorer = e.evScorer;
         }
         if (e.evWin) {
-            play((e.winner == 1) == host ? 5 : 6);
+            boolean iWon = (e.winner == 1) == host;
+            play(iWon ? S_WIN : S_LOSE);
             buzz(140);
             shake = 14f;
+            outEv |= Protocol.EV_WIN;
+        }
+        if (e.evSmash) {
+            // host: consume only the local player's charge; the guest's charge is cleared on the
+            // guest itself when guestSmashSeq advances (B4)
+            if (e.evSmashOwner == 1) {
+                if (host) localCharge = 0f;
+                if (cfg.practice) ai.clearCharge();
+            } else {
+                if (host) {
+                    guestSmashSeq++;
+                    if (cfg.practice) ai.clearCharge();
+                }
+                if (!host) localCharge = 0f;
+            }
+            if (host) {
+                play(S_SMASH);
+                buzz(40);
+                shake = Math.max(shake, 8f);
+                burst(e.bx, e.by, C_SMASH, 22, 110f);
+                addPopup(S.t("g_smash"), e.bx, e.by - 6f, C_SMASH, 1.35f);
+                outEv |= Protocol.EV_SMASH;
+                outSmashOwner = e.evSmashOwner;
+            }
+        }
+        if (e.evOverdrive) {
+            play(S_OVERDRIVE);
+            buzz(50);
+            shake = Math.max(shake, 7f);
+            addPopup(S.t("g_overdrive"), GameEngine.W / 2f, GameEngine.H / 2f - 16f, C_DANGER, 1.5f);
+            outEv |= Protocol.EV_OVERDRIVE;
         }
     }
 
-    /** Events both phones can derive from the state line (no extra messages needed). */
-    private void detectDerivedEvents() {
-        // smash: the ball turns hot
-        if (e.hot > prevHot + 0.25f) {
-            play(6);
-            buzz(40);
-            shake = Math.max(shake, 8f);
-            int col = e.lastHitter == 1 ? C_HOST : C_GUEST;
-            burst(e.bx, e.by, C_SMASH, 22, 110f);
-            addPopup("SMASH!", e.bx, e.by - 6f, C_SMASH, 1.35f);
-            if (e.lastHitter == 1) localCharge = 0f; else aiCharge = 0f;
-            chargeReadyPlayed = false;
-        }
-        // overdrive starts
-        if (e.rally >= GameEngine.OVERDRIVE_RALLY && prevRally < GameEngine.OVERDRIVE_RALLY) {
-            play(7);
-            buzz(50);
-            shake = Math.max(shake, 7f);
-            addPopup("OVERDRIVE!", GameEngine.W / 2f, GameEngine.H / 2f - 16f, C_DANGER, 1.5f);
-        }
-        // match point
+    /** Popups both phones derive from the state line (no extra messages needed). */
+    private void detectDerivedPopups() {
         int maxScore = Math.max(e.sh, e.sg);
         if (e.winner == 0 && maxScore == GameEngine.WIN_SCORE - 1 && prevMaxScore < GameEngine.WIN_SCORE - 1) {
-            play(9);
+            play(S_MATCHPOINT);
             addPopup(S.t("g_matchpoint") + "!", GameEngine.W / 2f, GameEngine.H / 2f - 12f, C_FREEZE, 1.4f);
         }
-        prevHot = e.hot;
-        prevRally = e.rally;
         prevMaxScore = maxScore;
     }
 
     private void play(int id) {
         if (!cfg.sound) return;
         switch (id) {
-            case 0: sfx.hit(); break;
-            case 1: sfx.wall(); break;
-            case 2: sfx.power(); break;
-            case 3: sfx.shield(); break;
-            case 4: sfx.score(); break;
-            case 5: sfx.win(); break;
-            case 6: sfx.smash(); break;
-            case 7: sfx.overdrive(); break;
-            case 8: sfx.ready(); break;
-            case 9: sfx.matchPoint(); break;
-            default: sfx.lose(); break;
+            case S_HIT: sfx.hit(); break;
+            case S_WALL: sfx.wall(); break;
+            case S_POWER: sfx.power(); break;
+            case S_SHIELD: sfx.shield(); break;
+            case S_SCORE: sfx.score(); break;
+            case S_WIN: sfx.win(); break;
+            case S_SMASH: sfx.smash(); break;
+            case S_OVERDRIVE: sfx.overdrive(); break;
+            case S_READY: sfx.ready(); break;
+            case S_MATCHPOINT: sfx.matchPoint(); break;
+            case S_LOSE: sfx.lose(); break;
+            default: break;
         }
     }
 
@@ -405,12 +652,13 @@ public class GameView extends View {
         for (int i = popups.size() - 1; i >= 0; i--) {
             Popup pop = popups.get(i);
             pop.life -= dt;
-            pop.y -= dt * 14f;
+            pop.y += (host ? -1f : 1f) * dt * 14f;   // drifts "up" on each player's screen
             if (pop.life <= 0) popups.remove(i);
         }
     }
 
     private void burst(float x, float y, int color, int count, float speed) {
+        if (particles.size() >= 260) return;
         for (int i = 0; i < count; i++) {
             Particle pt = new Particle();
             double a = rnd.nextDouble() * Math.PI * 2;
@@ -445,6 +693,7 @@ public class GameView extends View {
         // nothing is laid out / drawn yet: scale is still 0, so mapping the touch would divide by
         // zero and push NaN into the engine
         if (scale <= 0f) return true;
+        if (waiting) return true;
         int action = ev.getActionMasked();
 
         if (action == MotionEvent.ACTION_DOWN) {
@@ -458,21 +707,33 @@ public class GameView extends View {
             lastMoveNs = System.nanoTime();
             lastTouchX = (ev.getX() - ox) / scale;
             if (e.winner != 0) {
+                // X2: ignore taps for ~1s after the match ends (prevents accidental rematch)
+                if (System.nanoTime() - winnerAtNs < REMATCH_GUARD_NS) return true;
                 if (host) {
-                    e.reset();
-                    trail.clear();
-                    particles.clear();
-                    popups.clear();
-                    lastSendNs = 0;
-                    guestWaiting = false;
-                    localCharge = 0f;
-                    aiCharge = 0f;
+                    hostResetMatch();
                 } else if (link != null) {
                     link.sendReliable(Protocol.REMATCH);
                     guestWaiting = true;
                 }
                 return true;
             }
+        }
+        if (action == MotionEvent.ACTION_POINTER_UP) {
+            // X3: the active finger was lifted while another finger is still down -> switch to it,
+            // or release the paddle if no finger remains
+            int upId = ev.getPointerId(ev.getActionIndex());
+            if (upId == activePointer) {
+                int other = ev.getActionIndex() == 0 ? 1 : 0;
+                if (other < ev.getPointerCount()) {
+                    activePointer = ev.getPointerId(other);
+                    lastTouchX = (ev.getX(other) - ox) / scale;
+                    lastMoveNs = System.nanoTime();
+                } else {
+                    activePointer = -1;
+                    fingerDown = false;
+                }
+            }
+            return true;
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             activePointer = -1;
@@ -494,11 +755,6 @@ public class GameView extends View {
             e.targetH = ax;
         } else {
             e.targetG = ax;
-            long now = System.nanoTime();
-            if (now - lastInputNs > 18_000_000L) {
-                lastInputNs = now;
-                if (link != null) link.send(Protocol.encodeInput(ax, localCharge));
-            }
         }
         return true;
     }
@@ -515,7 +771,7 @@ public class GameView extends View {
         oy = (h - GameEngine.H * scale) / 2f;
 
         float sx = 0, sy = 0;
-        if (shake > 0) {
+        if (shake > 0 && !cfg.reduceMotion) {
             sx = (rnd.nextFloat() - 0.5f) * shake * scale;
             sy = (rnd.nextFloat() - 0.5f) * shake * scale;
         }
@@ -541,15 +797,17 @@ public class GameView extends View {
 
         drawHud(c, w, h, sx, sy);
         if (e.winner != 0) drawResult(c, w, h);
+        if (waiting || countdown > 0f) drawPause(c, w, h);
     }
 
     private void drawArena(Canvas c) {
-        float t = System.currentTimeMillis() / 1000f;
+        float t = SystemClock.uptimeMillis() / 1000f;
         boolean od = e.overdrive();
+        boolean still = cfg.reduceMotion;
 
-        // moving scan line for a live feel
+        // moving scan line for a live feel (static when reduce-motion is on)
         p.setStyle(Paint.Style.FILL);
-        float scanY = (t * 26f) % GameEngine.H;
+        float scanY = still ? 0f : (t * 26f) % GameEngine.H;
         p.setColor(od ? 0x18FF5A5A : 0x0D35F0FF);
         rect.set(0, scanY, GameEngine.W, scanY + 10f);
         c.drawRect(rect, p);
@@ -575,13 +833,13 @@ public class GameView extends View {
         p.setPathEffect(null);
 
         // centre circle with a soft pulse
-        float pulse = 14f + 1.6f * (float) Math.sin(t * 2.2f);
+        float pulse = still ? 14f : 14f + 1.6f * (float) Math.sin(t * 2.2f);
         p.setColor(od ? 0x33FF5A5A : 0x2235F0FF);
         c.drawCircle(GameEngine.W / 2f, GameEngine.H / 2f, pulse, p);
 
         // overdrive bumper
         if (od) {
-            float br = GameEngine.BUMPER_R + 0.7f * (float) Math.sin(t * 9f);
+            float br = GameEngine.BUMPER_R + (still ? 0f : 0.7f * (float) Math.sin(t * 9f));
             glowCircle(c, GameEngine.W / 2f, GameEngine.H / 2f, br, 0xFFFF6B4A, 1f);
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(0.6f);
@@ -605,7 +863,7 @@ public class GameView extends View {
 
         if (e.goalFlash > 0) {
             int base = e.goalFlashSide == 1 ? C_HOST : C_GUEST;
-            int a = (int) (e.goalFlash * 90);
+            int a = (int) (e.goalFlash * (cfg.reduceMotion ? 35 : 90));
             p.setColor(Color.argb(a, Color.red(base), Color.green(base), Color.blue(base)));
             if (e.goalFlashSide == 1) rect.set(0, GameEngine.H - 13f, GameEngine.W, GameEngine.H);
             else rect.set(0, 0, GameEngine.W, 13f);
@@ -679,7 +937,7 @@ public class GameView extends View {
         rect.set(x - w / 2f, y - 0.45f, x - w / 2f + w * charge, y + 0.45f);
         c.drawRoundRect(rect, 0.45f, 0.45f, p);
         if (armed) {
-            float pulse = 0.55f + 0.45f * (float) Math.sin(System.currentTimeMillis() / 90.0);
+            float pulse = cfg.reduceMotion ? 0.8f : 0.55f + 0.45f * (float) Math.sin(SystemClock.uptimeMillis() / 90.0);
             p.setColor(Color.argb((int) (120 * pulse), 255, 138, 61));
             c.drawCircle(x, y, 1.9f, p);
         }
@@ -693,7 +951,8 @@ public class GameView extends View {
         int col = hotBall ? 0xFFFFB26B : (slowed ? 0xFFCFE4FF : C_BALL);
         if (hotBall) {
             // extra heat halo
-            float r = GameEngine.BALL_R * (1.15f + 0.12f * (float) Math.sin(System.currentTimeMillis() / 70.0));
+            float r = GameEngine.BALL_R * (1.15f + (cfg.reduceMotion ? 0f
+                    : 0.12f * (float) Math.sin(SystemClock.uptimeMillis() / 70.0)));
             p.setStyle(Paint.Style.FILL);
             for (int i = 3; i >= 1; i--) {
                 p.setColor(Color.argb(26 / i, 255, 120, 40));
@@ -713,27 +972,47 @@ public class GameView extends View {
     }
 
     private void drawTrail(Canvas c) {
-        if (e.ballAlive) trail.addLast(new float[]{e.bx, e.by});
-        else trail.clear();
-        while (trail.size() > 12) trail.removeFirst();
+        if (e.ballAlive) {
+            trailX[trailHead] = e.bx;
+            trailY[trailHead] = e.by;
+            trailHead = (trailHead + 1) % TRAIL_MAX;
+            if (trailCount < TRAIL_MAX) trailCount++;
+        } else {
+            trailCount = 0;
+            trailHead = 0;
+        }
+        if (trailCount == 0) return;
 
         p.setStyle(Paint.Style.FILL);
-        int i = 0, n = trail.size();
         boolean slowed = e.slow > 0;
         boolean hotBall = e.hot > 0;
-        for (float[] pt : trail) {
-            float a = (i + 1f) / n;
+        int start = (trailHead - trailCount + TRAIL_MAX) % TRAIL_MAX;
+        for (int i = 0; i < trailCount; i++) {
+            int idx = (start + i) % TRAIL_MAX;
+            float a = (i + 1f) / trailCount;
             if (hotBall) p.setColor(Color.argb((int) (a * 110), 255, 130, 50));
             else if (slowed) p.setColor(Color.argb((int) (a * 70), 190, 170, 255));
             else p.setColor(Color.argb((int) (a * 70), 200, 230, 255));
-            c.drawCircle(pt[0], pt[1], GameEngine.BALL_R * a * 0.85f, p);
-            i++;
+            c.drawCircle(trailX[idx], trailY[idx], GameEngine.BALL_R * a * 0.85f, p);
         }
+    }
+
+    /** Counter-flips a small drawing region around its own centre on the mirrored guest view (B6). */
+    private void flipIsolated(Canvas c, float cx, float cy) {
+        if (host) return;
+        c.save();
+        c.translate(cx, cy);
+        c.scale(1, -1);
+        c.translate(-cx, -cy);
+    }
+
+    private void flipRestore(Canvas c) {
+        if (!host) c.restore();
     }
 
     private void drawPowerup(Canvas c) {
         if (e.pwType == GameEngine.PW_NONE) return;
-        float pulse = 1f + 0.12f * (float) Math.sin(System.currentTimeMillis() / 140.0);
+        float pulse = 1f + (cfg.reduceMotion ? 0f : 0.12f * (float) Math.sin(SystemClock.uptimeMillis() / 140.0));
         int color = powerColor(e.pwType);
         float r = 4.4f * pulse;
         glowCircle(c, e.pwX, e.pwY, r, color, 0.9f);
@@ -742,6 +1021,8 @@ public class GameView extends View {
         p.setColor(0xFF0A0C14);
         c.drawCircle(e.pwX, e.pwY, r * 0.62f, p);
 
+        // icon is orientation-sensitive: draw it un-mirrored so the guest sees it upright
+        flipIsolated(c, e.pwX, e.pwY);
         p.setColor(color);
         p.setStrokeWidth(0.8f);
         p.setStyle(Paint.Style.STROKE);
@@ -778,6 +1059,7 @@ public class GameView extends View {
                 c.drawLine(cx, cy, cx + 1.3f, cy + 0.5f, p);
                 break;
         }
+        flipRestore(c);
     }
 
     private static int powerColor(int type) {
@@ -801,10 +1083,12 @@ public class GameView extends View {
     private void drawPopups(Canvas c) {
         for (Popup pop : popups) {
             float a = Math.min(1f, pop.life / pop.max * 1.6f);
+            flipIsolated(c, pop.x, pop.y);
             tp.setTextAlign(Paint.Align.CENTER);
             tp.setTextSize(pop.size * 4.2f * (1f + (1f - pop.life / pop.max) * 0.25f));
             tp.setColor(Color.argb((int) (a * 255), Color.red(pop.color), Color.green(pop.color), Color.blue(pop.color)));
             c.drawText(pop.text, pop.x, pop.y, tp);
+            flipRestore(c);
         }
     }
 
@@ -845,6 +1129,8 @@ public class GameView extends View {
         int oppScore = host ? e.sg : e.sh;
         int myColor = host ? C_HOST : C_GUEST;
         int oppColor = host ? C_GUEST : C_HOST;
+        if (myScore != cacheMyScore) { cacheMyScore = myScore; strMyScore = String.valueOf(myScore); }
+        if (oppScore != cacheOppScore) { cacheOppScore = oppScore; strOppScore = String.valueOf(oppScore); }
 
         float pop = 1f + 0.35f * scorePop;
         tp.setTextAlign(Paint.Align.LEFT);
@@ -852,14 +1138,14 @@ public class GameView extends View {
         tp.setTextSize(base * 0.9f);
         c.drawText(S.t("g_you"), base * 0.9f, top, tp);
         tp.setTextSize(base * 1.9f * pop);
-        c.drawText(String.valueOf(myScore), base * 0.9f, top + base * 1.7f, tp);
+        c.drawText(strMyScore, base * 0.9f, top + base * 1.7f, tp);
 
         tp.setTextAlign(Paint.Align.RIGHT);
         tp.setColor(oppColor);
         tp.setTextSize(base * 0.9f);
         c.drawText(S.t("g_opp"), w - base * 0.9f, top, tp);
         tp.setTextSize(base * 1.9f * pop);
-        c.drawText(String.valueOf(oppScore), w - base * 0.9f, top + base * 1.7f, tp);
+        c.drawText(strOppScore, w - base * 0.9f, top + base * 1.7f, tp);
 
         // centre column: target score, series, rally, latency
         tp.setTextAlign(Paint.Align.CENTER);
@@ -872,24 +1158,40 @@ public class GameView extends View {
         tp.setColor(0xFFE0E8FF);
         int mySeries = host ? e.seriesH : e.seriesG;
         int oppSeries = host ? e.seriesG : e.seriesH;
-        c.drawText(S.f("g_series", mySeries, oppSeries), w / 2f, top + base * 1.05f, tp);
+        if (mySeries != cacheSeriesMy || oppSeries != cacheSeriesOpp) {
+            cacheSeriesMy = mySeries;
+            cacheSeriesOpp = oppSeries;
+            strSeries = S.f("g_series", mySeries, oppSeries);
+        }
+        c.drawText(strSeries, w / 2f, top + base * 1.05f, tp);
 
         if (e.rally >= 3 && e.winner == 0) {
             tp.setTextSize(base * 0.72f);
             tp.setColor(e.overdrive() ? C_SMASH : 0xFFE0E8FF);
-            c.drawText(S.f("g_rally", e.rally), w / 2f, top + base * 1.68f, tp);
+            if (e.rally != cacheRally) {
+                cacheRally = e.rally;
+                strRally = S.f("g_rally", e.rally);
+            }
+            c.drawText(strRally, w / 2f, top + base * 1.68f, tp);
         }
 
-        if (latencyMs >= 0 && !cfg.practice && e.winner == 0) {
+        // latency is hidden when no fresh ping arrived (stale numbers never shown, N7)
+        boolean fresh = latencyMs >= 0 && System.nanoTime() - latencyAtNs < 5_000_000_000L;
+        if (fresh && !cfg.practice && e.winner == 0) {
             int col = latencyMs < 60 ? 0xFF7CFF6B : (latencyMs < 140 ? 0xFFFFD23F : 0xFFFF5A5A);
             tp.setTextSize(base * 0.6f);
             tp.setColor(col);
-            c.drawText(S.f("g_latency", latencyMs), w / 2f, top + base * 2.3f, tp);
+            if (latencyMs != cacheLatency) {
+                cacheLatency = latencyMs;
+                strLatency = S.f("g_latency", latencyMs);
+            }
+            c.drawText(strLatency, w / 2f, top + base * 2.1f, tp);
         }
 
         // match point banner: compact pill at the very top + pulsing red frame around the arena
         if (e.matchPoint()) {
-            float pulse = 0.6f + 0.4f * (float) Math.sin(System.currentTimeMillis() / 160.0);
+            float pulse = cfg.reduceMotion ? 0.85f
+                    : 0.6f + 0.4f * (float) Math.sin(SystemClock.uptimeMillis() / 160.0);
             float pw = base * 3.4f, ph = base * 1.0f;
             float py = base * 0.22f;
             p.setStyle(Paint.Style.FILL);
@@ -918,12 +1220,13 @@ public class GameView extends View {
                 } else {
                     tp.setTextSize(base * 1.1f);
                     tp.setColor(0xCCFFFFFF);
-                    c.drawText(S.t("g_ready"), w / 2f + sx, h / 2f + sy + base * 0.4f, tp);
+                    if (strReady.isEmpty()) strReady = S.t("g_ready");
+                    c.drawText(strReady, w / 2f + sx, h / 2f + sy + base * 0.4f, tp);
                 }
             } else if (goFlash > 0) {
                 tp.setTextSize(base * 2.4f * (0.6f + goFlash));
                 tp.setColor(Color.argb((int) (255 * Math.min(1f, goFlash * 2.2f)), 255, 255, 255));
-                c.drawText("GO!", w / 2f + sx, h / 2f + sy + base * 0.6f, tp);
+                c.drawText(S.t("g_go"), w / 2f + sx, h / 2f + sy + base * 0.6f, tp);
             }
         }
 
@@ -982,4 +1285,33 @@ public class GameView extends View {
             c.drawText(S.t("g_waiting_host"), w / 2f, h / 2f + base * 2.7f, tp);
         }
     }
+
+    /** Pause / waiting / resume-countdown overlay (N4). */
+    private void drawPause(Canvas c, int w, int h) {
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xB305060C);
+        c.drawRect(0, 0, w, h, p);
+        float base = Math.min(w, h) * 0.062f;
+        tp.setTextAlign(Paint.Align.CENTER);
+        tp.setTypeface(bold);
+        tp.setTextSize(base * 1.1f);
+        tp.setColor(C_HOST);
+        c.drawText(S.t("paused"), w / 2f, h / 2f - base * 0.6f, tp);
+        tp.setTextSize(base * 0.6f);
+        tp.setColor(0xFFE8EEFF);
+        String msg = waitMsg != null ? waitMsg : "";
+        if (!msg.isEmpty()) c.drawText(msg, w / 2f, h / 2f + base * 0.4f, tp);
+        if (countdown > 0f) {
+            int n = (int) Math.ceil(countdown);
+            if (n != cacheCountdown) {
+                cacheCountdown = n;
+                cacheCountdownStr = S.f("resume_in", n);
+            }
+            tp.setTextSize(base * 1.4f);
+            tp.setColor(0xFFFFFFFF);
+            c.drawText(cacheCountdownStr, w / 2f, h / 2f + base * 1.9f, tp);
+        }
+    }
+
+    private String cacheCountdownStr = "";
 }
